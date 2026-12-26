@@ -13,6 +13,8 @@ Frozen copies of past generators. Nothing in `reference/` is edited; new work ha
 | rc89 | Rebuilt: step 192 on rc88 | Matches `executed_script_sha256` in RC89_R01 gate result (`efbc06f…`) |
 | rc90 | Rebuilt: steps 205 + 208 on rc89 | Never run in prod; ChatGPT recommended shelving it |
 
+**Workbook check (2026-12-26):** all 41 Power Query queries embedded in `FORGE_V25_0_LITE_RC87_R01.xlsm`, `RC88_R01` and `RC89_R01` match the queries the rebuilt rc87, rc88 and rc89 generate, character for character after whitespace. Tool: `tools/cmp_queries.py`. The workbooks themselves are kept out of git.
+
 rc87 dated 2026-08-24 is the last V25 file edited in prod. rc89 is the last V25 run on real prod scans.
 
 ## FORGE Lite V24.9
