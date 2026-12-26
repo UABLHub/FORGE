@@ -41,7 +41,7 @@ Severity.
 |---|---|---|
 | Solution | Solution, Fix Text, Recommendation, Remediation Steps | POAM remediation |
 | CVE | CVE, CVE ID | Vulnerability POAM, cross-check |
-| Cross References | Cross References, References, STIG Reference | CAT, STIG ID, CCI, Cross Reference column |
+| Cross References | Cross References, CrossReferences, References, Reference, STIG Reference | Raw Cross Reference column; CAT provenance is retained separately in CAT Source Field and CAT Source Value |
 | STIG Severity | STIG Severity | CAT (I / II / III), first tier |
 | Port / Protocol | Port, Protocol | Host detail |
 | First Discovered / Last Observed | First Discovered, First Observed, First Seen, Last Observed, Last Seen | Age, SLA start |
@@ -90,8 +90,10 @@ BID, XREF, MSKB, Plugin Publication Date, Plugin Modification Date, Metasploit /
 - The output key uses the first 500 characters of normalized output, in both lanes. Two outputs
   that agree for 500 characters and differ after that share a row. Track B should key on a full
   hash.
-- The Result written inside compliance output isn't parsed yet. Routing still uses Severity, which
-  ACAS sets from the result. Parsing it would let FORGE flag rows where the two disagree (Track B).
+- Track A12 parses explicit Result: lines (PASSED / WARNING / FAILED / ERROR) in Plugin Text or Plugin Output.
+  Scanner Result and Scanner Result Validation are diagnostic columns; CONFLICT is visible but does not
+  change severity-derived routing or the existing structured-result conflict rule. Multiple distinct
+  recognized results are retained and any disagreement stays flagged. Native Excel verification remains pending.
 
 ## How to verify against a real export
 

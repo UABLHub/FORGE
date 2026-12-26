@@ -377,3 +377,68 @@ def test_manual_state_upgrade_in_static_prebake(tmp_path):
     assert manual["POAMRowKey"] == manual["ManualStateKey"] == poam["POAMRowKey"]
     assert manual["Host (IP)"] == poam["Host (IP)"]
     assert manual["POAMRowKey"] != old_key
+
+
+def test_scanner_result_diagnostic_does_not_change_routing(tmp_path):
+    rows = [
+        sc_comp("1000901", "STIG check passed", "Info", "FAILED", "x", "h1", "10.0.0.1"),
+        sc_comp("1000902", "STIG check high", "High", "PASSED", "x", "h2", "10.0.0.2"),
+        sc_comp("1000903", "STIG check warning", "Medium", "WARNING", "x", "h3", "10.0.0.3"),
+        sc_comp("1000904", "STIG check error", "Critical", "ERROR", "x", "h4", "10.0.0.4"),
+        sc_comp("1000905", "STIG check failed", "High", "FAILED", "x", "h5", "10.0.0.5"),
+    ]
+    result = run_sc_build(tmp_path, rows)
+    poam = {str(r["Plugin ID"]): r for r in result["Compliance POAM"]}
+    baseline = {str(r["Plugin ID"]): r for r in result["Compliance Baseline"]}
+    assert sorted(poam) == ["1000902","1000903","1000904","1000905"]
+    assert sorted(baseline) == ["1000901"]
+    for r, scanner_result, status in [
+        (baseline["1000901"], "FAILED", "CONFLICT"),
+        (poam["1000902"], "PASSED", "CONFLICT"),
+        (poam["1000903"], "WARNING", "PASS"),
+        (poam["1000904"], "ERROR", "CONFLICT"),
+        (poam["1000905"], "FAILED", "PASS"),
+    ]:
+        assert r["Scanner Result"] == scanner_result
+        assert r["Scanner Result Validation"] == status
+
+
+def test_scanner_result_parsing_and_conflict_survives_grouping():
+    g = _load_generator()
+    assert g.parse_scanner_result(" Result: passed\r\nActual Value: Result: FAILED") == "PASSED"
+    assert g.parse_scanner_result("Description: Result: PASSED\nResult: UNKNOWN\nResult: UNFAILED") == ""
+    assert g.parse_scanner_result("Result:\tWARNING\nResult: ERROR\nResult: warning") == "ERROR; WARNING"
+    assert g.scanner_result_validation("Manual", "ERROR; WARNING") == "CONFLICT"
+    assert g.scanner_result_validation("Manual", "") == "NOT_PRESENT"
+    r = sc_comp("1000906", "STIG check", "High", "PASSED", "x", "hostA", "10.1.0.1")
+    rr = g.normalize_rows([r], {}, {})[0]
+    assert rr["RowFlag"] == "WARNING" and "Scanner Result/severity conflict" in rr["FlagReason"]
+    base = dict(rr, **{"Scanner Result": "FAILED", "Scanner Result Validation": "PASS"})
+    other = dict(rr, **{"Scanner Result": "PASSED", "Scanner Result Validation": "CONFLICT"})
+    combined = g.aggregate([base, other], g.COMP_HEADERS, "COMP")[0]
+    assert combined["Scanner Result"] == "FAILED; PASSED"
+    assert combined["Scanner Result Validation"] == "CONFLICT"
+    prior = dict(base, **{"Scanner Result": "FAILED", "Scanner Result Validation": "CONFLICT"})
+    current = dict(base, **{"Scanner Result": "PASSED", "Scanner Result Validation": "PASS"})
+    merged = g.merge_baseline_rows([prior], [current])[0]
+    assert (merged["Scanner Result"], merged["Scanner Result Validation"]) == ("PASSED","PASS")
+    q = g.build_pq_queries(Path("."))
+    assert 'fxScannerResult(fxFirstField(r,{"Plugin Text","Plugin Output"}))' in q["qry_NormalizedSource"]
+    assert 'scannerValidation="CONFLICT"' in q["qry_NormalizedSource"]
+    assert 'expected = if family="Compliance" then (if complianceResult="Passed" and resultValidation<>"CONFLICT"' in q["qry_NormalizedSource"]
+    for name in ("qry_CompliancePOAM","qry_ComplianceBaseline","qry_BaselineSeed"):
+        assert '"Scanner Result","Scanner Result Validation"' in q[name]
+
+
+def test_seeded_baseline_prefers_current_raw_cross_reference():
+    g = _load_generator()
+    shared = {"Plugin ID": "900091", "Control Reference": "V-111", "Compliance Title": "check",
+              "CAT": "CAT I", "CAT Source Field": "STIG Severity", "CAT Source Value": "I"}
+    old = dict(shared, **{"Cross Reference": "CCI|old"})
+    now = dict(shared, **{"Cross Reference": "CCI|current"})
+    assert g.merge_baseline_rows([old],[now])[0]["Cross Reference"] == "CCI|current"
+    assert g.merge_baseline_rows([old],[dict(now, **{"Cross Reference": ""})])[0]["Cross Reference"] == "CCI|old"
+    q = g.build_pq_queries(Path("."))["qry_ComplianceBaseline"]
+    assert 'CrossReferenceEvidence = (t as table)' in q
+    assert '{"Cross Reference", each CrossReferenceEvidence(_), type text}' in q
+    assert '{"CAT Source Value", each BestCATValue(_), type text}' in q
