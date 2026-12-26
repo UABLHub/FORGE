@@ -266,7 +266,7 @@ def due_date(first_observed: Any, severity: str, family: str='', cat: str='') ->
         if days is None:
             return None
     else:
-        days = {'Critical': 21, 'High': 21, 'Medium': 45, 'Low': 180, 'Info': 180}.get(severity)
+        days = {'Critical': 21, 'High': 21, 'Medium': 45, 'Low': 180}.get(severity)
         if days is None:
             return None
     return d + dt.timedelta(days=days)
@@ -930,7 +930,7 @@ def _full_forge_build_pq_queries_impl(input_dir: Path) -> Dict[str, str]:
     q['fxNormalizeSeverity'] = '(severityValue as any, optional catValue as any) as text =>\nlet\n    s = Text.Upper(fxSafeText(severityValue)),\n    c = Text.Upper(fxSafeText(catValue)),\n    Result = if Text.Contains(s,"CRITICAL") or s="5" then "Critical"\n        else if Text.Contains(s,"HIGH") or s="4" then "High"\n        else if Text.Contains(s,"MED") or s="3" then "Medium"\n        else if Text.Contains(s,"LOW") or s="2" then "Low"\n        else if Text.Contains(s,"INFO") or s="1" then "Info"\n        else if Text.Contains(c,"CAT I") and not Text.Contains(c,"CAT II") and not Text.Contains(c,"CAT III") then "High"\n        else if Text.Contains(c,"CAT II") and not Text.Contains(c,"CAT III") then "Medium"\n        else if Text.Contains(c,"CAT III") then "Low"\n        else "Unknown"\nin\n    Result'
     q['fxSeverityWeight'] = '(severityValue as any) as number =>\nlet\n    Sev = Text.Upper(fxSafeText(severityValue)),\n    Weight = if Sev = "CRITICAL" then 5 else if Sev = "HIGH" then 4 else if Sev = "MEDIUM" then 3 else if Sev = "LOW" then 2 else if Sev = "INFO" or Sev = "INFORMATIONAL" then 1 else 0\nin\n    Weight'
     q['fxParseDate'] = '(value as any) as nullable date =>\nlet\n    t = fxSafeText(value),\n    d = try Date.From(value) otherwise try Date.FromText(t) otherwise null\nin\n    d'
-    q['fxSLADays'] = '(severity as any, sourceFamily as any, cat as any) as nullable number =>\nlet\n    fam = fxSafeText(sourceFamily),\n    sev = fxSafeText(severity),\n    c = fxSafeText(cat),\n    days = if fam = "Compliance" then (if c = "CAT I" then 30 else if c = "CAT II" then 90 else if c = "CAT III" then 180 else null)\n        else (if sev = "Critical" then 21 else if sev = "High" then 21 else if sev = "Medium" then 45 else if sev = "Low" then 180 else if sev = "Info" then 180 else null)\nin\n    days'
+    q['fxSLADays'] = '(severity as any, sourceFamily as any, cat as any) as nullable number =>\nlet\n    fam = fxSafeText(sourceFamily),\n    sev = fxSafeText(severity),\n    c = fxSafeText(cat),\n    days = if fam = "Compliance" then (if c = "CAT I" then 30 else if c = "CAT II" then 90 else if c = "CAT III" then 180 else null)\n        else (if sev = "Critical" then 21 else if sev = "High" then 21 else if sev = "Medium" then 45 else if sev = "Low" then 180 else null)\nin\n    days'
     q['fxDueDate'] = '(firstObserved as any, severity as any, sourceFamily as any, cat as any) as nullable date =>\nlet\n    d = fxParseDate(firstObserved),\n    days = fxSLADays(severity, sourceFamily, cat),\n    out = if d = null or days = null then null else Date.AddDays(d, days)\nin\n    out'
     q['fxSLAStatus'] = '(dueDate as any, statusValue as any) as text =>\nlet\n    Status = Text.Upper(Text.Trim(fxSafeText(statusValue))),\n    Due = try Date.From(dueDate) otherwise null,\n    Today = Date.From(DateTime.LocalNow()),\n    DaysLeft = if Due = null then null else Duration.Days(Due - Today),\n    Result = if Status = "CLOSED" or Status = "COMPLETED" or Status = "SATISFIED" then "Closed"\n        else if Due = null then "No Due Date"\n        else if DaysLeft < 0 then "OVERDUE"\n        else if DaysLeft <= 5 then "Due Soon"\n        else if DaysLeft <= 15 then "Near Due"\n        else "On Track"\nin\n    Result'
     q['fxFirstField'] = '(r as record, names as list) as text =>\nlet\n    vals = List.Transform(names, each try Record.Field(r, _) otherwise null),\n    clean = List.RemoveItems(List.Transform(vals, each fxSafeText(_)), {""})\nin\n    if List.Count(clean) > 0 then clean{0} else ""'
@@ -2869,10 +2869,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A7'
+VERSION = 'V25.1 LITE A8'
 BUILD_NAME = 'FORGE Lite V25.1 A5 - Track A on rc87: known gaps block release; colors as conditional formatting; Info compliance = Passed; CAT Source Value renamed Cross Reference; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A7'
+DISPLAY_VERSION = 'V25.1 A8'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3582,7 +3582,7 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["output_aliases_include_plugin_text"] = all('"Plugin Text"' in q.get(k, "") for k in ("qry_NormalizedSource",))
     checks["row_key_output_never_description"] = '"Actual Value","Details","Description"}' not in q.get("qry_NormalizedSource", "")
     checks["cat_reads_stig_severity"] = '"STIG Severity"' in q.get("fxExtractCAT", "")
-    checks["sla_days_decision_2026_12_26"] = ('if sev = "Critical" then 21 else if sev = "High" then 21 else if sev = "Medium" then 45 else if sev = "Low" then 180 else if sev = "Info" then 180 else null' in q.get("fxSLADays", "")) and str(due_date("2026-01-01", "Medium")) == "2026-02-15" and due_date("2026-01-01", "Unknown") is None
+    checks["sla_days_decision_2026_12_26"] = ('if sev = "Critical" then 21 else if sev = "High" then 21 else if sev = "Medium" then 45 else if sev = "Low" then 180 else null' in q.get("fxSLADays", "")) and str(due_date("2026-01-01", "Medium")) == "2026-02-15" and due_date("2026-01-01", "Info") is None and due_date("2026-01-01", "Unknown") is None
     _vis_src = inspect.getsource(_apply_table_doctrine_com)
     checks["colors_are_conditional_formatting"] = "FormatConditions.Add(Type=1" in _vis_src and "group_rng.Interior.Color" not in _vis_src
     checks["cf_fallback_anchored_on_first_data_cell"] = "ws.Cells(2, col).Select()" in _vis_src

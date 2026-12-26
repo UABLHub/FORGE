@@ -215,3 +215,17 @@ def test_sc_vulnerability_different_plugin_text_separate_rows(tmp_path):
     s = run_sc_build(tmp_path, rows)
     assert len(s["Vulnerability POAM"]) == 2
     assert all("Installed package" in str(r.get("Plugin Output")) for r in s["Vulnerability POAM"])
+
+
+def test_info_vulnerability_has_no_due_date():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("g", str(GEN)); g = importlib.util.module_from_spec(spec)
+    import sys as _s; _argv = _s.argv; _s.argv = ["x"]
+    try:
+        spec.loader.exec_module(g)
+    except SystemExit:
+        pass
+    finally:
+        _s.argv = _argv
+    assert g.due_date("2026-01-01", "Info") is None
+    assert str(g.due_date("2026-01-01", "Low")) == "2026-06-30"
