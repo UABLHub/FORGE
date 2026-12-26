@@ -126,3 +126,92 @@ def test_no_rows_dropped(tmp_path):
     s = run_build(tmp_path, comp_rows=comp_rows)
     routed = plugins(s["Compliance POAM"]) + plugins(s["Compliance Baseline"])
     assert sorted(routed) == sorted(r["Plugin ID"] for r in comp_rows)
+
+
+# ---------------------------------------------------------------- Tenable Security Center (ACAS) export format
+# Column names follow the Tenable.sc / Nessus "vulnerability detail" CSV: the per-host output column is
+# "Plugin Text", the plugin id column is "Plugin", hosts are "IP Address" / "DNS Name", dates are
+# "First Discovered" / "Last Observed". Compliance results arrive as plugins whose Plugin Text holds the
+# check name, result, actual value and policy value.
+SC_HEADERS = ["Plugin", "Plugin Name", "Family", "Severity", "IP Address", "Protocol", "Port", "Exploit?",
+              "Repository", "MAC Address", "DNS Name", "NetBIOS Name", "Plugin Text", "First Discovered",
+              "Last Observed", "Exploit Frameworks", "Synopsis", "Description", "Solution", "See Also",
+              "Risk Factor", "STIG Severity", "CVSS V3 Base Score", "CPE", "CVE", "BID", "Cross References",
+              "Vuln Publication Date", "Patch Publication Date", "Plugin Publication Date",
+              "Plugin Modification Date", "Exploit Ease", "Check Type", "Version"]
+
+
+def sc_row(**kw):
+    base = {h: "" for h in SC_HEADERS}
+    base.update({"Protocol": "TCP", "Port": "0", "Repository": "ACAS", "First Discovered": "Jan 1, 2026 08:00:00 EST",
+                 "Last Observed": "Jan 2, 2026 08:00:00 EST", "Check Type": "local", "Version": "1.1"})
+    base.update(kw)
+    return base
+
+
+def sc_comp(plugin, check, sev, result, actual, host, ip, xref="CAT|II,STIG-ID|RHEL-09-211010,CCI|CCI-000366"):
+    text = (f"Check Name: {check}\n\nInformation: The system must be configured.\n\nResult: {result}\n\n"
+            f"Actual Value: {actual}\n\nPolicy Value: expected")
+    return sc_row(**{"Plugin": plugin, "Plugin Name": check, "Family": "Unix Compliance Checks", "Severity": sev,
+                     "IP Address": ip, "DNS Name": host, "Plugin Text": text, "Synopsis": "Compliance check",
+                     "Description": f"{check} must be configured. Shared description for every host.",
+                     "Solution": "Configure per STIG.", "Risk Factor": "None", "Cross References": xref})
+
+
+def sc_vuln(plugin, sev, host, ip, text):
+    return sc_row(**{"Plugin": plugin, "Plugin Name": f"RHEL 9 : package update ({plugin})", "Family": "Red Hat Local Security Checks",
+                     "Severity": sev, "IP Address": ip, "DNS Name": host, "Plugin Text": text,
+                     "Synopsis": "The remote host is missing a security update.", "Description": "Shared description.",
+                     "Solution": "Update the affected packages.", "Risk Factor": sev, "CVE": f"CVE-2026-{plugin}"})
+
+
+def run_sc_build(tmp_path, rows):
+    inp = tmp_path / "in"; out = tmp_path / "out"; inp.mkdir()
+    write_csv(inp / "acas_export.csv", SC_HEADERS, rows)
+    r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
+                        "--run-id", "T01", "--environment", "TEST", "--static-fallback"],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    wb = openpyxl.load_workbook(next(out.glob("*STATIC-FALLBACK.xlsx")), read_only=True, data_only=True)
+    res = {}
+    for name in ("Vulnerability POAM", "Compliance POAM", "Compliance Baseline", "Needs Classification"):
+        rows_ = list(wb[name].iter_rows(values_only=True))
+        hdr = list(rows_[0]) if rows_ else []
+        res[name] = [dict(zip(hdr, x)) for x in rows_[1:] if any(v not in (None, "") for v in x)]
+    return res
+
+
+def test_sc_compliance_same_check_different_actual_value_separate_rows(tmp_path):
+    rows = [sc_comp("1000123", "RHEL-09-211010 - SSH must use FIPS ciphers", "High", "FAILED", "aes128-cbc", "hostA", "10.1.0.1"),
+            sc_comp("1000123", "RHEL-09-211010 - SSH must use FIPS ciphers", "High", "FAILED", "3des-cbc", "hostB", "10.1.0.2"),
+            sc_comp("1000123", "RHEL-09-211010 - SSH must use FIPS ciphers", "High", "FAILED", "aes128-cbc", "hostC", "10.1.0.3")]
+    s = run_sc_build(tmp_path, rows)
+    comp_rows = s["Compliance POAM"]
+    assert len(comp_rows) == 2, [r.get("Host (IP)") for r in comp_rows]
+    hosts = sorted(str(r["Host (IP)"]) for r in comp_rows)
+    assert any("hostA" in h and "hostC" in h and "hostB" not in h for h in hosts)
+    assert all("Actual Value" in str(r.get("Plugin Output")) for r in comp_rows)
+
+
+def test_sc_compliance_passed_info_goes_to_baseline(tmp_path):
+    rows = [sc_comp("1000124", "RHEL-09-211020 - audit enabled", "Info", "PASSED", "1", "hostA", "10.1.0.1"),
+            sc_comp("1000125", "RHEL-09-211030 - banner set", "Medium", "WARNING", "manual", "hostA", "10.1.0.1")]
+    s = run_sc_build(tmp_path, rows)
+    assert [str(r["Plugin ID"]) for r in s["Compliance Baseline"]] == ["1000124"]
+    assert [str(r["Plugin ID"]) for r in s["Compliance POAM"]] == ["1000125"]
+
+
+def test_sc_cat_from_stig_severity_column(tmp_path):
+    row = sc_comp("1000126", "RHEL-09-211040 - no CAT in cross references", "High", "FAILED", "x", "hostA", "10.1.0.1",
+                  xref="STIG-ID|RHEL-09-211040")
+    row["STIG Severity"] = "I"
+    s = run_sc_build(tmp_path, [row])
+    assert s["Compliance POAM"][0]["CAT"] == "CAT I"
+
+
+def test_sc_vulnerability_different_plugin_text_separate_rows(tmp_path):
+    rows = [sc_vuln("200001", "High", "hostA", "10.1.0.1", "Installed package : openssl-3.0.1\nFixed package : openssl-3.0.7"),
+            sc_vuln("200001", "High", "hostB", "10.1.0.2", "Installed package : openssl-3.0.2\nFixed package : openssl-3.0.7")]
+    s = run_sc_build(tmp_path, rows)
+    assert len(s["Vulnerability POAM"]) == 2
+    assert all("Installed package" in str(r.get("Plugin Output")) for r in s["Vulnerability POAM"])
