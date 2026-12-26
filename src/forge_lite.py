@@ -1111,34 +1111,23 @@ def _apply_table_doctrine_com(ws, mark=None) -> None:
                 pass
             mark('VISUALS_PAINT_BEGIN', sheet=ws.Name, column=h)
             try:
-                raw_vals = rng.Value
-                if last_r == 2:
-                    vals = [raw_vals]
-                elif isinstance(raw_vals, tuple):
-                    vals = [row[0] if isinstance(row, tuple) else row for row in raw_vals]
-                else:
-                    vals = [raw_vals]
-            except Exception:
-                vals = []
-            i = 0
-            n = len(vals)
-            while i < n:
-                v = str(vals[i]).strip().upper() if vals[i] is not None else ""
-                if v in _PAINT_VALUE_COLORS:
-                    j = i
-                    while j + 1 < n and (str(vals[j+1]).strip().upper() if vals[j+1] is not None else "") == v:
-                        j += 1
-                    fg, fc = _PAINT_VALUE_COLORS[v]
-                    try:
-                        group_rng = ws.Range(ws.Cells(2 + i, col), ws.Cells(2 + j, col))
-                        group_rng.Interior.Pattern = 1
-                        group_rng.Interior.Color = _colorref(fg)
-                        group_rng.Font.Color = _colorref(fc)
-                    except Exception:
-                        pass
-                    i = j + 1
-                else:
-                    i += 1
+                col_letter = get_column_letter(col)
+                cf_rng = ws.Range(ws.Cells(2, col), ws.Cells(ws.Rows.Count, col))
+                cf_rng.FormatConditions.Delete()
+                allowed_values = [x.strip() for x in _DROPDOWN_LISTS[h].split(',') if x.strip()]
+                for v in allowed_values:
+                    colors = _PAINT_VALUE_COLORS.get(v.upper())
+                    if not colors:
+                        continue
+                    fc = cf_rng.FormatConditions.Add(Type=1, Operator=3, Formula1='="' + v + '"')
+                    fc.Interior.Color = _colorref(colors[0])
+                    fc.Font.Color = _colorref(colors[1])
+                allowed_expr = ','.join(f'{col_letter}2="{v}"' for v in allowed_values)
+                fb = cf_rng.FormatConditions.Add(Type=2, Formula1=f'=AND({col_letter}2<>"",NOT(OR({allowed_expr})))')
+                fb.Interior.Color = _colorref(0xFFF2CC)
+                fb.Font.Color = _colorref(0x7F6000)
+            except Exception as exc:
+                mark('VISUALS_CF_FAILED', sheet=ws.Name, column=h, error=str(exc)[:200])
             mark('VISUALS_PAINT_DONE', sheet=ws.Name, column=h)
 
     mark('VISUALS_COLUMN_LOOP_DONE', sheet=ws.Name)
@@ -2873,10 +2862,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A3'
-BUILD_NAME = 'FORGE Lite V25.1 A3 - Track A steps 1-4 on rc87: Info compliance = Passed; CAT Source Value renamed Cross Reference; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
+VERSION = 'V25.1 LITE A4'
+BUILD_NAME = 'FORGE Lite V25.1 A4 - Track A steps 1-6 on rc87: colors as conditional formatting; Info compliance = Passed; CAT Source Value renamed Cross Reference; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A3'
+DISPLAY_VERSION = 'V25.1 A4'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3577,6 +3566,8 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["info_compliance_is_passed"] = 'sev="Low" or sev="Info" then "Passed"' in q.get("qry_NormalizedSource", "") and compliance_result_from_severity("Info") == "Passed"
     checks["cross_reference_column_named"] = "Cross Reference" in comp_q and "CAT Source Value" not in "".join(q.values())
     checks["sla_days_decision_2026_12_26"] = ('if sev = "Critical" then 21 else if sev = "High" then 21 else if sev = "Medium" then 45 else if sev = "Low" then 180 else if sev = "Info" then 180 else null' in q.get("fxSLADays", "")) and str(due_date("2026-01-01", "Medium")) == "2026-02-15" and due_date("2026-01-01", "Unknown") is None
+    _vis_src = inspect.getsource(_apply_table_doctrine_com)
+    checks["colors_are_conditional_formatting"] = "FormatConditions.Add(Type=1" in _vis_src and "group_rng.Interior.Color" not in _vis_src
     raw_q = q.get("qry_RawSource", "")
     checks["rawsource_firewall_safe"] = "Folder.Files(InputFolder)" in raw_q and "qry_Parameters" not in raw_q and "Excel.CurrentWorkbook" not in raw_q
     com_src = inspect.getsource(_excel_com_embed_inline)
