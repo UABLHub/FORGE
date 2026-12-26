@@ -2862,10 +2862,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A4'
-BUILD_NAME = 'FORGE Lite V25.1 A4 - Track A steps 1-6 on rc87: colors as conditional formatting; Info compliance = Passed; CAT Source Value renamed Cross Reference; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
+VERSION = 'V25.1 LITE A5'
+BUILD_NAME = 'FORGE Lite V25.1 A5 - Track A on rc87: known gaps block release; colors as conditional formatting; Info compliance = Passed; CAT Source Value renamed Cross Reference; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A4'
+DISPLAY_VERSION = 'V25.1 A5'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3591,6 +3591,9 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     failed = [k for k,v in checks.items() if isinstance(v,bool) and not v]
     if failed:
         raise RuntimeError("FORGE Lite V25 clean-build integrity gate failed: " + ", ".join(failed))
+    blockers = sorted(k for k, v in checks.items() if isinstance(v, str) and ('TEMPORARY' in v or 'disabled' in v.lower()))
+    checks["release_blockers"] = blockers
+    checks["release_status"] = "NOT_RELEASABLE" if blockers else "RELEASABLE_PENDING_DEV_BOX_GATES"
     return checks
 
 def main():
