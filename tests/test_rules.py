@@ -278,3 +278,37 @@ def test_cross_reference_aliases_and_seed_upgrade(tmp_path):
     for key in ("qry_CompliancePOAM", "qry_ComplianceBaseline", "qry_BaselineSeed"):
         assert '"CAT Source Value","Cross Reference"' in q[key]
     assert 'Table.HasColumns(Seed0,"CAT Source Value")' in q["qry_BaselineSeed"]
+
+
+def test_release_gap_contract_is_explicit_and_fail_closed():
+    g = _load_generator()
+    resolved = dict(g._RELEASE_GAP_RESOLVED)
+    assert g.release_blockers_for_checks(resolved) == []
+    resolved["unrelated_diagnostic"] = "disabled TEMPORARY"
+    assert g.release_blockers_for_checks(resolved) == []
+    resolved["executive_summary_live_pq"] = "unrecognized"
+    del resolved["compliance_baseline_carryforward"]
+    assert g.release_blockers_for_checks(resolved) == [
+        "compliance_baseline_carryforward", "executive_summary_live_pq"]
+    assert g._clean_build_integrity_gate()["release_status"] == "NOT_RELEASABLE"
+
+
+def test_blocked_native_build_cannot_certify_or_overwrite_baseline(tmp_path, monkeypatch):
+    import json
+    g = _load_generator()
+    baseline = tmp_path / "baseline.xlsx"
+    baseline.write_bytes(b"prior state sentinel")
+    xlsx = tmp_path / "stage.xlsx"
+    monkeypatch.setattr(g, "build_static_workbook", lambda args: (xlsx, {"baseline_book": str(baseline)}))
+    monkeypatch.setattr(g, "excel_com_embed", lambda *a: {"success": True, "xlsm": str(xlsx)})
+    def never_save(*args):
+        pytest.fail("A build with release blockers must not save the companion")
+    monkeypatch.setattr(g, "save_baseline_book", never_save)
+    monkeypatch.setattr(sys, "argv", ["forge", "--input-dir", str(tmp_path),
+                                     "--out-dir", str(tmp_path), "--run-id", "RELEASE"])
+    g.main()
+    result = json.loads(next(tmp_path.glob("*GATE_RESULT.json")).read_text())
+    assert result["release_status"] == "NOT_RELEASABLE"
+    assert result["release_blockers"] == ["executive_summary_live_pq", "executive_summary_route_exceptions_kpi"]
+    assert result["metrics"]["state_commit"] == "SKIPPED_RELEASE_BLOCKERS"
+    assert baseline.read_bytes() == b"prior state sentinel"

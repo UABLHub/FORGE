@@ -2875,10 +2875,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A9'
-BUILD_NAME = 'FORGE Lite V25.1 A9 - Track A on rc87: known gaps block release; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
+VERSION = 'V25.1 LITE A10'
+BUILD_NAME = 'FORGE Lite V25.1 A10 - Track A on rc87: explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A9'
+DISPLAY_VERSION = 'V25.1 A10'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3543,6 +3543,19 @@ def stamp_static_preview(workbook_path: Path) -> None:
     wb.save(workbook_path)
 
 
+# Explicit release-gap contract: a missing/unrecognized status fails closed.
+_RELEASE_GAP_RESOLVED = {
+    "compliance_baseline_carryforward": "seed_merge_active",
+    "executive_summary_route_exceptions_kpi": "cross_table_reference_active",
+    "executive_summary_live_pq": "live_pq_bound",
+}
+
+
+def release_blockers_for_checks(checks: Dict[str, Any]) -> List[str]:
+    return sorted(name for name, resolved in _RELEASE_GAP_RESOLVED.items()
+                  if checks.get(name) != resolved)
+
+
 def _clean_build_integrity_gate() -> Dict[str, Any]:
     """Fail early on structural regressions in the consolidated distribution."""
     import inspect
@@ -3615,7 +3628,7 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     failed = [k for k,v in checks.items() if isinstance(v,bool) and not v]
     if failed:
         raise RuntimeError("FORGE Lite V25 clean-build integrity gate failed: " + ", ".join(failed))
-    blockers = sorted(k for k, v in checks.items() if isinstance(v, str) and ('TEMPORARY' in v or 'disabled' in v.lower()))
+    blockers = release_blockers_for_checks(checks)
     checks["release_blockers"] = blockers
     checks["release_status"] = "NOT_RELEASABLE" if blockers else "RELEASABLE_PENDING_DEV_BOX_GATES"
     return checks
@@ -3642,7 +3655,17 @@ def main():
     metrics["clean_build_integrity"] = integrity
     com_result = excel_com_embed(xlsx, Path(args.input_dir), Path(args.out_dir), args.run_id, args.open_after_complete, args.visible, args.com_timeout, Path(metrics['baseline_book']) if metrics.get('baseline_book') else None)
     final_path = com_result.get('xlsm') if com_result.get('success') else str(xlsx)
-    if com_result.get('success') and metrics.get('baseline_book'):
+    release_blockers = list(integrity["release_blockers"])
+    if not com_result.get('success'):
+        release_blockers.append("native_build_not_certified")
+    release_blockers = sorted(set(release_blockers))
+    release_status = "NOT_RELEASABLE" if release_blockers else "RELEASABLE_PENDING_DEV_BOX_GATES"
+    if metrics.get('baseline_book') and release_blockers:
+        # Never persist over the operator's last good companion on a blocked build.
+        metrics['state_commit'] = ('SKIPPED_NATIVE_BUILD_NOT_CERTIFIED'
+                                   if not com_result.get('success')
+                                   else 'SKIPPED_RELEASE_BLOCKERS')
+    elif com_result.get('success') and metrics.get('baseline_book'):
         try:
             certified = Path(com_result['xlsm'])
             baseline_rows = read_sheet_rows(certified, 'Compliance Baseline')
@@ -3653,8 +3676,8 @@ def main():
         except Exception as exc:
             metrics['state_commit'] = 'FAIL'
             metrics['state_commit_error'] = str(exc)
-    elif metrics.get('baseline_book'):
-        metrics['state_commit'] = 'SKIPPED_NATIVE_BUILD_NOT_CERTIFIED'
+            release_blockers = sorted(set(release_blockers + ["baseline_state_commit_failed"]))
+            release_status = "NOT_RELEASABLE"
     if not com_result.get('success') and args.static_fallback:
         out_static = Path(args.out_dir) / f"FORGE_{VERSION.replace('.', '_').replace(' ', '_')}_{args.run_id}_STATIC-FALLBACK.xlsx"
         if out_static.exists():
@@ -3669,7 +3692,7 @@ def main():
         executed_script_sha256 = hashlib.sha256(executed_script.read_bytes()).hexdigest()
     except Exception:
         executed_script_sha256 = ''
-    result = {'version': VERSION, 'profile': PROFILE_NAME, 'build': BUILD_NAME, 'generated': dt.datetime.now().isoformat(timespec='seconds'), 'artifact_mode': artifact_mode, 'power_query_live': bool(com_result.get('success')), 'operator_refresh_allowed': bool(com_result.get('success')), 'executed_script': str(executed_script), 'executed_script_sha256': executed_script_sha256, 'static_xlsx': str(xlsx), 'final_workbook': final_path, 'metrics': metrics, 'excel_com_full_mode': com_result}
+    result = {'release_status': release_status, 'release_blockers': release_blockers, 'version': VERSION, 'profile': PROFILE_NAME, 'build': BUILD_NAME, 'generated': dt.datetime.now().isoformat(timespec='seconds'), 'artifact_mode': artifact_mode, 'power_query_live': bool(com_result.get('success')), 'operator_refresh_allowed': bool(com_result.get('success')), 'executed_script': str(executed_script), 'executed_script_sha256': executed_script_sha256, 'static_xlsx': str(xlsx), 'final_workbook': final_path, 'metrics': metrics, 'excel_com_full_mode': com_result}
     gate = Path(args.out_dir) / f"FORGE_{VERSION.replace('.', '_').replace(' ', '_')}_{args.run_id}_GATE_RESULT.json"
     gate.write_text(json.dumps(result, indent=2), encoding='utf-8')
     if not com_result.get('success') and (not args.static_fallback):
