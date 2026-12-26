@@ -98,7 +98,7 @@ def test_low_with_failed_result_stays_in_poam_flagged(tmp_path):
 def test_cross_reference_column_present(tmp_path):
     s = run_build(tmp_path, comp_rows=[comp("900031", "High", "FAILED", xref="CCI-1; CAT II")])
     assert "Cross Reference" in s["Compliance POAM headers"]
-    assert "CAT Source Value" not in s["Compliance POAM headers"]
+    assert "CAT Source Value" in s["Compliance POAM headers"]
 
 
 def test_same_plugin_different_output_separate_rows(tmp_path):
@@ -229,3 +229,52 @@ def test_info_vulnerability_has_no_due_date():
         _s.argv = _argv
     assert g.due_date("2026-01-01", "Info") is None
     assert str(g.due_date("2026-01-01", "Low")) == "2026-06-30"
+
+
+def test_raw_cross_reference_is_not_cat_provenance(tmp_path):
+    rows = [comp("900071", "High", "FAILED", cat="I", xref="STIG-ID|V-111,CCI|CCI-123"),
+            comp("900072", "Info", "PASSED", cat="II", xref="STIG-ID|V-222")]
+    result = run_build(tmp_path, comp_rows=rows)
+    for sheet, expected, cat in (("Compliance POAM", rows[0]["Cross References"], "I"),
+                                 ("Compliance Baseline", rows[1]["Cross References"], "II")):
+        r = result[sheet][0]
+        assert r["Cross Reference"] == expected
+        assert r["CAT Source Field"] == "CAT Level"
+        assert r["CAT Source Value"] == cat
+
+
+def _load_generator():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("forge_under_test", GEN)
+    g = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(g)
+    return g
+
+
+def test_cross_reference_aliases_and_seed_upgrade(tmp_path):
+    g = _load_generator()
+    aliases = ("Cross References", "CrossReferences", "References", "Reference", "STIG Reference")
+    for alias in aliases:
+        r = comp("900073", "High", "FAILED", cat="III")
+        r.pop("Cross References")
+        r[alias] = "STIG-ID|V-333"
+        rr = g.normalize_rows([r], {}, {})[0]
+        assert rr["Cross Reference"] == "STIG-ID|V-333"
+        assert rr["CAT Source Value"] == "III"
+    for legacy in (True, False):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Compliance Baseline"
+        ws.append(["Plugin ID", "CAT", "CAT Source Field", "CAT Source Value" if legacy else "Cross Reference"])
+        ws.append(["900074", "CAT I", "STIG Severity", "I"])
+        path = tmp_path / f"legacy-{legacy}.xlsx"
+        wb.save(path)
+        seed = g.load_baseline_seed_rows(path)[0]
+        assert seed["CAT Source Value"] == "I"
+        assert not seed["Cross Reference"]
+    q = g.build_pq_queries(tmp_path)
+    assert 'crossRef = fxFirstField(r,{"Cross References","CrossReferences","References","Reference","STIG Reference"})' in q["qry_NormalizedSource"]
+    assert '#"CAT Source Value"=catSourceValue, #"Cross Reference"=crossRef' in q["qry_NormalizedSource"]
+    for key in ("qry_CompliancePOAM", "qry_ComplianceBaseline", "qry_BaselineSeed"):
+        assert '"CAT Source Value","Cross Reference"' in q[key]
+    assert 'Table.HasColumns(Seed0,"CAT Source Value")' in q["qry_BaselineSeed"]
