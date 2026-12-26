@@ -85,6 +85,14 @@ BID, XREF, MSKB, Plugin Publication Date, Plugin Modification Date, Metasploit /
   File, Benchmark, Control ID, Compliance Check ID, Actual Value, Policy Value, Result). They are not
   aliased yet. ACAS uses Security Center, so this is a Track B item.
 
+## Names reported by Gemini, not yet in code (verify against a real header row)
+
+- Vulnerability: CVSS V2 Base Score, CVSS V3 Base Score, VPR Score, Asset Criticality Rating (unsure),
+  Operating System (unsure).
+- Compliance: Check Name, Compliance Check Name, Check Result, Result, Status (unsure). These depend on
+  which Security Center report the export came from. a12 already reads the `Result:` line inside
+  Plugin Text, so a separate Result column is a bonus, not a requirement.
+
 ## Known limits
 
 - The output key uses the first 500 characters of normalized output, in both lanes. Two outputs
