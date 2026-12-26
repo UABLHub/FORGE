@@ -312,3 +312,68 @@ def test_blocked_native_build_cannot_certify_or_overwrite_baseline(tmp_path, mon
     assert result["release_blockers"] == ["executive_summary_live_pq", "executive_summary_route_exceptions_kpi"]
     assert result["metrics"]["state_commit"] == "SKIPPED_RELEASE_BLOCKERS"
     assert baseline.read_bytes() == b"prior state sentinel"
+
+
+def test_manual_state_upgrade_unique_exact_ambiguous_and_hostless():
+    g = _load_generator()
+    def current(key, host, finding="Compliance|1"):
+        return {"POAMRowKey": key, "FindingKey": finding, "Host (IP)": host,
+                "Status": "Open (New)", "AssignedTo": "", "Justification": "",
+                "Admin Comments/Evidence": "", "DueDate": "2026-01-01"}
+    def state(key, host, assigned, finding="Compliance|1"):
+        return {"POAMRowKey": key, "ManualStateKey": key, "FindingKey": finding,
+                "Host (IP)": host, "AssignedTo": assigned, "Status": "In Progress"}
+    rows = [current("new1", "HOST1 (10.0.0.1)"), current("new2", "host2 (10.0.0.2)"),
+            current("new3", "host3"), current("new4", "host3"), current("new5", "host5"),
+            current("new6", "host6"), current("new7", "host7")]
+    states = [state("old1", "host1 (10.0.0.1)", "Migrated"),
+              state("new2", "old host", "Exact wins"),
+              state("old2", "host2 (10.0.0.2)", "Must not overwrite exact"),
+              state("old3", "host3", "Ambiguous"), state("old5", "", "Hostless"),
+              state("merged", "host6; host7", "Must not broadcast")]
+    upgraded = g.apply_manual_state_upgrade(rows, states)
+    assert rows[0]["AssignedTo"] == "Migrated" and rows[0]["Status"] == "In Progress"
+    assert rows[1]["AssignedTo"] == "Exact wins"
+    assert all(not r["AssignedTo"] for r in rows[2:])
+    assert upgraded[0]["POAMRowKey"] == upgraded[0]["ManualStateKey"] == "new1"
+    assert [x["POAMRowKey"] for x in upgraded[2:]] == ["old2","old3","old5","merged"]
+    assert g.apply_manual_state_upgrade(rows, upgraded)[0]["POAMRowKey"] == "new1"
+    q = g.build_pq_queries(Path("."))
+    assert "hasExact" in q["fxResolveManualMatches"] and "HostSig" in q["fxResolveManualMatches"]
+    for name in ("qry_CompliancePOAM","qry_VulnerabilityPOAM","qry_ApplicationPOAM"):
+        assert "fxResolveManualMatches" in q[name] and "fxOverlayManualState" in q[name]
+    assert not g._m_balance_errors(q["fxResolveManualMatches"])
+
+
+def test_manual_state_upgrade_in_static_prebake(tmp_path):
+    g = _load_generator()
+    raw = comp("900081", "High", "FAILED", host="hostA", ip="10.1.0.1")
+    row = g.normalize_rows([raw], {}, {})[0]
+    baseline = tmp_path / "prior.xlsx"
+    old_key = row["FindingKey"] + "|POAM|OLD DESCRIPTION"
+    # Simulate the old register, with host recoverable from the prior POAM sheet.
+    g.save_baseline_book(baseline, [], None, [{"FindingKey": row["FindingKey"],
+        "POAMRowKey": old_key, "ManualStateKey": old_key, "AssignedTo": "Analyst",
+        "Status": "In Progress", "Admin Comments/Evidence": "Operator note"}])
+    wb = openpyxl.load_workbook(baseline)
+    old = wb.create_sheet("Compliance POAM")
+    old.append(["FindingKey","POAMRowKey","Host (IP)"])
+    old.append([row["FindingKey"],old_key,row["Host (IP)"]])
+    wb.save(baseline)
+    inp = tmp_path / "in"; inp.mkdir()
+    out = tmp_path / "out"
+    write_csv(inp / "compliance.csv", COMP_HEADERS, [raw])
+    r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
+                        "--baseline-book", str(baseline), "--run-id", "UPGRADE", "--environment", "TEST",
+                        "--static-fallback"], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    wb = openpyxl.load_workbook(next(out.glob("*STATIC-FALLBACK.xlsx")), read_only=True, data_only=True)
+    def first(sheet):
+        rows = list(wb[sheet].values)
+        return dict(zip(rows[0], rows[1]))
+    poam, manual = first("Compliance POAM"), first("Manual State")
+    assert poam["AssignedTo"] == "Analyst" and poam["Status"] == "In Progress"
+    assert poam["Admin Comments/Evidence"] == "Operator note"
+    assert manual["POAMRowKey"] == manual["ManualStateKey"] == poam["POAMRowKey"]
+    assert manual["Host (IP)"] == poam["Host (IP)"]
+    assert manual["POAMRowKey"] != old_key
