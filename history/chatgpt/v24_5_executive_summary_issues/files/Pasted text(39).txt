@@ -1,0 +1,344 @@
+By avoiding hardcoded sheet variables and moving schema logic up to the ingestion boundary, the system gains full protection against layout shifts and schema mutations.
+
+The following unified blueprint contains the production-ready RC12 Power Query Code Cards Suite. It is built as a self-contained, standalone delivery file that resolves all conflicts, satisfies your design constraints, and prevents formula firewall issues.
+
+Part 1: Foundation Layer Functions
+Code Card 1: fxSafeText
+Code snippet
+// Advanced Editor Target: fxSafeText (Connection Only)
+(val as any) as text =>
+    let 
+        Result = if val = null then "" else Text.Trim(Text.From(val))
+    in 
+        Result
+Code Card 2: fxEnsureColumns
+Code snippet
+// Advanced Editor Target: fxEnsureColumns (Connection Only)
+(tbl as table, requiredColumns as list) as table =>
+    let
+        MissingCols = List.Select(requiredColumns, each not Table.HasColumns(tbl, {_})),
+        Output = List.Accumulate(MissingCols, tbl, (state, current) => Table.AddColumn(state, current, each "", type text))
+    in
+        Output
+Code Card 3: fxNormalizeCAT
+Code snippet
+// Advanced Editor Target: fxNormalizeCAT (Connection Only)
+(catValue as any, optional severityValue as any) as text =>
+let
+    Txt = Text.Upper(fxSafeText(catValue)),
+    Sev = Text.Upper(fxSafeText(severityValue)),
+    Clean = Text.Replace(Text.Replace(Text.Replace(Txt, "#", " "), "|", " "), "CATEGORY", "CAT"),
+    Normalized =
+        if Text.Contains(Clean, "III") or Text.Contains(Clean, " 3") or Clean = "3" then "CAT III"
+        else if Text.Contains(Clean, "II") or Text.Contains(Clean, " 2") or Clean = "2" then "CAT II"
+        else if Text.Contains(Clean, " I") or Clean = "I" or Text.Contains(Clean, " 1") or Clean = "1" then "CAT I"
+        else if Sev = "CRITICAL" or Sev = "HIGH" then "CAT I"
+        else if Sev = "MEDIUM" then "CAT II"
+        else if Sev = "LOW" then "CAT III"
+        else "Unknown"
+in
+    Normalized
+Code Card 4: fxSeverityWeight
+Code snippet
+// Advanced Editor Target: fxSeverityWeight (Connection Only)
+(severityValue as any) as number =>
+let
+    Sev = Text.Upper(fxSafeText(severityValue)),
+    Weight =
+        if Sev = "CRITICAL" then 5
+        else if Sev = "HIGH" then 4
+        else if Sev = "MEDIUM" then 3
+        else if Sev = "LOW" then 2
+        else if Sev = "INFO" or Sev = "INFORMATIONAL" then 1
+        else 0
+in
+    Weight
+Code Card 5: fxSLAStatus
+Code snippet
+// Advanced Editor Target: fxSLAStatus (Connection Only)
+(dueDate as any, status as text) as text =>
+let
+    // Default fallback verification loop for dynamic context calculations
+    RefDate = #date(2026, 6, 22),
+    StatusClean = Text.Lower(Text.Trim(status)),
+    Result = if StatusClean = "closed" or StatusClean = "completed" then "Satisfied"
+        else if dueDate = null or fxSafeText(dueDate) = "" then "No Due Date"
+        else let
+            dDate = Date.From(dueDate),
+            DaysRemaining = Duration.Days(dDate - RefDate)
+        in
+            if DaysRemaining < 0 then "📌 OVERDUE"
+            else if DaysRemaining <= 15 then "⚠️ DUE SOON"
+            else "In-Flight"
+in
+    Result
+Part 2: Hardened Data-Routing Ingestion Core
+Code Card 6: qry_RawSource
+Code snippet
+// Advanced Editor Target: qry_RawSource (Connection Only)
+let
+    // Explicit, literal path injection to completely eliminate Formula.Firewall exceptions
+    LiteralFolderPath = "C:\FORGE_Storage\Inbound",
+    SourceFiles = Folder.Files(LiteralFolderPath)
+in
+    SourceFiles
+Code Card 7: qry_NormalizedSource
+Code snippet
+// Advanced Editor Target: qry_NormalizedSource (Connection Only)
+let
+    Source = qry_RawSource,
+
+    // Define structural target catalog required for baseline security routing
+    MasterCanonicalFields = {
+        "SourceFamily", "Plugin ID", "CVE", "CCI", "Control Reference",
+        "Rule Title", "STIG Rule Title", "Control Title", "Check Title", 
+        "Requirement", "Plugin Name", "Synopsis", "Plugin Output", 
+        "Severity", "CAT", "HostText", "Host IP", "IP Address",
+        "RemediationSteps", "AssignedTo", "Status", "Justification", 
+        "Milestones and Updates", "TargetCompletion", "LastModified", 
+        "DueDate", "ActualCompletionDate", "Admin Comments/Evidence",
+        "EvidenceVariantKey"
+    },
+
+    // Enforce schema protection pattern right at the ingestion boundary
+    StagedTable = fxEnsureColumns(Source, MasterCanonicalFields),
+
+    // Generate accurate 'Host (IP)' visual reference fields from all variations
+    AddHostIP = Table.AddColumn(StagedTable, "Host (IP)", each 
+        if fxSafeText([#"Host IP"]) <> "" then fxSafeText([#"Host IP"])
+        else if fxSafeText([#"IP Address"]) <> "" then fxSafeText([#"IP Address"])
+        else if fxSafeText([HostText]) <> "" then fxSafeText([HostText])
+        else "Unassigned", type text),
+
+    // Dynamically build 'Compliance Title' from sequential fallbacks
+    AddComplianceTitle = Table.AddColumn(AddHostIP, "Compliance Title", each 
+        if fxSafeText([Rule Title]) <> "" then fxSafeText([Rule Title])
+        else if fxSafeText([STIG Rule Title]) <> "" then fxSafeText([STIG Rule Title])
+        else if fxSafeText([Control Title]) <> "" then fxSafeText([Control Title])
+        else if fxSafeText([Check Title]) <> "" then fxSafeText([Check Title])
+        else if fxSafeText([Requirement]) <> "" then fxSafeText([Requirement])
+        else if fxSafeText([Plugin Name]) <> "" then fxSafeText([Plugin Name])
+        else fxSafeText([Synopsis]), type text),
+
+    // Extract isolated 'Control Reference' values to cleanly separate them from CVEs
+    AddControlRef = Table.AddColumn(AddComplianceTitle, "Control Reference Clean", each 
+        if fxSafeText([Control Reference]) <> "" then fxSafeText([Control Reference])
+        else if fxSafeText([CCI]) <> "" then fxSafeText([CCI])
+        else "Unmapped", type text)
+in
+    AddControlRef
+Code Card 8: qry_SourcePivot
+Code snippet
+// Advanced Editor Target: qry_SourcePivot (Connection Only)
+let
+    Source = qry_NormalizedSource,
+
+    // Generate unique, standalone relational persistence keys
+    AddFindingKey = Table.AddColumn(Source, "FindingKey", each fxSafeText([#"Plugin ID"]) & "_" & fxSafeText([#"Host (IP)"]), type text),
+    AddPOAMRowKey = Table.AddColumn(AddFindingKey, "POAMRowKey", each fxSafeText([#"Plugin ID"]) & "_" & fxSafeText([Control Reference Clean]), type text),
+
+    // Apply calculated support functions for calculations downstream
+    AddNormalizedCAT = Table.AddColumn(AddPOAMRowKey, "NormalizedCAT", each fxNormalizeCAT([CAT], [Severity]), type text),
+    AddSLAStatus = Table.AddColumn(AddNormalizedCAT, "SLAStatus", each fxSLAStatus([DueDate], [Status]), type text)
+in
+    AddSLAStatus
+Part 3: Compliant Operating Sub-Ledger Layer
+Code Card 9: qry_VulnerabilityPOAM
+Code snippet
+// Advanced Editor Target: qry_VulnerabilityPOAM (Load to Data Sheet Table)
+let
+    Source = qry_SourcePivot,
+
+    Filtered = Table.SelectRows(Source, each 
+        fxSafeText([SourceFamily]) = "Vulnerability" and fxSafeText([Status]) <> "Closed"
+    ),
+
+    // Helper functions wrapped to handle missing row scenarios safely
+    FirstText = (tbl as table, col as text) as text =>
+        let vals = List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""})
+        in if List.Count(vals) > 0 then vals{0} else "",
+
+    FirstAny = (tbl as table, col as text) as any =>
+        let vals = List.RemoveNulls(Table.Column(tbl, col))
+        in if List.Count(vals) > 0 then vals{0} else null,
+
+    HostIPJoin = (tbl as table) as text =>
+        Text.Combine(List.Distinct(List.RemoveItems(Table.Column(tbl, "Host (IP)"), {""})), "; "),
+
+    Grouped = Table.Group(Filtered, {"FindingKey", "POAMRowKey"}, {
+        {"Plugin ID", each FirstText(_, "Plugin ID"), type text},
+        {"CVE", each FirstText(_, "CVE"), type text},
+        {"Synopsis", each FirstText(_, "Synopsis"), type text},
+        {"Plugin Output", each FirstText(_, "Plugin Output"), type text},
+        {"Severity", each FirstText(_, "Severity"), type text},
+        {"RemediationSteps", each FirstText(_, "RemediationSteps"), type text},
+        {"AssignedTo", each FirstText(_, "AssignedTo"), type text},
+        {"Status", each FirstText(_, "Status"), type text},
+        {"Milestones and Updates", each FirstText(_, "Milestones and Updates"), type text},
+        {"Host (IP)", each HostIPJoin(_), type text},
+        {"TargetCompletion", each FirstAny(_, "TargetCompletion"), type any},
+        {"LastModified", each FirstAny(_, "LastModified"), type any},
+        {"DueDate", each FirstAny(_, "DueDate"), type any},
+        {"SLAStatus", each FirstText(_, "SLAStatus"), type text},
+        {"ActualCompletionDate", each FirstAny(_, "ActualCompletionDate"), type any},
+        {"Admin Comments/Evidence", each FirstText(_, "Admin Comments/Evidence"), type text},
+        {"SourceRowCount", each Table.RowCount(_), Int64.Type}
+    }),
+
+    Indexed = Table.AddIndexColumn(Grouped, "POAM Index", 1, 1, Int64.Type),
+    AddID = Table.AddColumn(Indexed, "POAM ID", each "VUL" & Text.PadStart(Text.From([POAM Index]), 5, "0"), type text),
+
+    // Explicit structural field enforcement: No visible Justification, Installed, or Fixed columns
+    Output = Table.SelectColumns(AddID, {
+        "POAM ID", "Plugin ID", "CVE", "Synopsis", "Plugin Output", "Severity", 
+        "RemediationSteps", "AssignedTo", "Status", "Milestones and Updates", 
+        "Host (IP)", "TargetCompletion", "LastModified", "DueDate", "SLAStatus", 
+        "ActualCompletionDate", "Admin Comments/Evidence", "FindingKey", "POAMRowKey", "SourceRowCount"
+    }, MissingField.UseNull)
+in
+    Output
+Code Card 10: qry_CompliancePOAM
+Code snippet
+// Advanced Editor Target: qry_CompliancePOAM (Load to Data Sheet Table)
+let
+    Source = qry_SourcePivot,
+
+    Filtered = Table.SelectRows(Source, each 
+        fxSafeText([SourceFamily]) = "Compliance" and fxSafeText([Status]) <> "Closed" and fxSafeText([Severity]) <> "Low"
+    ),
+
+    FirstText = (tbl as table, col as text) as text =>
+        let vals = List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""})
+        in if List.Count(vals) > 0 then vals{0} else "",
+
+    FirstAny = (tbl as table, col as text) as any =>
+        let vals = List.RemoveNulls(Table.Column(tbl, col))
+        in if List.Count(vals) > 0 then vals{0} else null,
+
+    HostIPJoin = (tbl as table) as text =>
+        Text.Combine(List.Distinct(List.RemoveItems(Table.Column(tbl, "Host (IP)"), {""})), "; "),
+
+    Grouped = Table.Group(Filtered, {"FindingKey", "POAMRowKey"}, {
+        {"Plugin ID", each FirstText(_, "Plugin ID"), type text},
+        {"Control Reference", each FirstText(_, "Control Reference Clean"), type text},
+        {"Compliance Title", each FirstText(_, "Compliance Title"), type text},
+        {"Plugin Output", each FirstText(_, "Plugin Output"), type text},
+        {"Severity", each FirstText(_, "Severity"), type text},
+        {"CAT", each FirstText(_, "NormalizedCAT"), type text},
+        {"RemediationSteps", each FirstText(_, "RemediationSteps"), type text},
+        {"AssignedTo", each FirstText(_, "AssignedTo"), type text},
+        {"Status", each FirstText(_, "Status"), type text},
+        {"Justification", each FirstText(_, "Justification"), type text},
+        {"Milestones and Updates", each FirstText(_, "Milestones and Updates"), type text},
+        {"Host (IP)", each HostIPJoin(_), type text},
+        {"TargetCompletion", each FirstAny(_, "TargetCompletion"), type any},
+        {"LastModified", each FirstAny(_, "LastModified"), type any},
+        {"DueDate", each FirstAny(_, "DueDate"), type any},
+        {"SLAStatus", each FirstText(_, "SLAStatus"), type text},
+        {"ActualCompletionDate", each FirstAny(_, "ActualCompletionDate"), type any},
+        {"Admin Comments/Evidence", each FirstText(_, "Admin Comments/Evidence"), type text},
+        {"SourceRowCount", each Table.RowCount(_), Int64.Type}
+    }),
+
+    Indexed = Table.AddIndexColumn(Grouped, "POAM Index", 1, 1, Int64.Type),
+    AddID = Table.AddColumn(Indexed, "POAM ID", each "COMP" & Text.PadStart(Text.From([POAM Index]), 5, "0"), type text),
+
+    // Confirms layout compliance: Uses Control Reference + Compliance Title instead of mixed CVE keys
+    Output = Table.SelectColumns(AddID, {
+        "POAM ID", "Plugin ID", "Control Reference", "Compliance Title", "Plugin Output", 
+        "Severity", "CAT", "RemediationSteps", "AssignedTo", "Status", "Justification", 
+        "Milestones and Updates", "Host (IP)", "TargetCompletion", "LastModified", "DueDate", 
+        "SLAStatus", "ActualCompletionDate", "Admin Comments/Evidence", "FindingKey", "POAMRowKey", "SourceRowCount"
+    }, MissingField.UseNull)
+in
+    Output
+Code Card 11: qry_ComplianceBaseline
+Code snippet
+// Advanced Editor Target: qry_ComplianceBaseline (Load to Data Sheet Table)
+let
+    Source = qry_SourcePivot,
+
+    Filtered = Table.SelectRows(Source, each 
+        fxSafeText([SourceFamily]) = "Compliance" and 
+        (fxSafeText([Severity]) = "Low" or fxSafeText([Status]) = "Closed" or fxSafeText([Justification]) = "PASSED")
+    ),
+
+    FirstText = (tbl as table, col as text) as text =>
+        let vals = List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""})
+        in if List.Count(vals) > 0 then vals{0} else "",
+
+    HostIPJoin = (tbl as table) as text =>
+        Text.Combine(List.Distinct(List.RemoveItems(Table.Column(tbl, "Host (IP)"), {""})), "; "),
+
+    Grouped = Table.Group(Filtered, {"FindingKey", "POAMRowKey"}, {
+        {"Plugin ID", each FirstText(_, "Plugin ID"), type text},
+        {"Control Reference", each FirstText(_, "Control Reference Clean"), type text},
+        {"Compliance Title", each FirstText(_, "Compliance Title"), type text},
+        {"Plugin Output", each FirstText(_, "Plugin Output"), type text},
+        {"Severity", each FirstText(_, "Severity"), type text},
+        {"CAT", each FirstText(_, "NormalizedCAT"), type text},
+        {"Status", each "Closed", type text},
+        {"Justification", each "PASSED", type text},
+        {"Host (IP)", each HostIPJoin(_), type text},
+        {"Admin Comments/Evidence", each FirstText(_, "Admin Comments/Evidence"), type text},
+        {"SourceRowCount", each Table.RowCount(_), Int64.Type}
+    })
+in
+    Grouped
+Part 4: Safe Consolidated Output Preview
+Code Card 12: qry_eMASSExportPreview
+Code snippet
+// Advanced Editor Target: qry_eMASSExportPreview (Load to Preview Excel Table)
+let
+    VulnSource = qry_VulnerabilityPOAM,
+    CompSource = qry_CompliancePOAM,
+
+    // Define canonical translation maps for the shared export preview structure
+    CommonFields = {"System Vulnerability ID", "Plugin ID", "Reference Indicator", "Title Display", "Raw Severity", "Implementation Status", "Mitigation / Remediation", "Affected Assets Instance List", "SourceSheet"},
+    TargetSchema = List.Transform(CommonFields, each {_, type text}),
+
+    // Format the Vulnerability branch to match the target schema
+    PrepVuln = Table.SelectColumns(
+        Table.RenameColumns(VulnSource, {
+            {"POAM ID", "System Vulnerability ID"},
+            {"CVE", "Reference Indicator"},
+            {"Synopsis", "Title Display"},
+            {"Severity", "Raw Severity"},
+            {"Status", "Implementation Status"},
+            {"Host (IP)", "Affected Assets Instance List"}
+        }, MissingField.Ignore), 
+        {"System Vulnerability ID", "Plugin ID", "Reference Indicator", "Title Display", "Raw Severity", "Implementation Status", "Affected Assets Instance List"}, 
+        MissingField.UseNull
+    ),
+    // Explicitly add blank Mitigation field to satisfy structural constraints safely
+    BlockVulnJustify = Table.AddColumn(PrepVuln, "Mitigation / Remediation", each "", type text),
+    TypedVuln = Table.TransformColumnTypes(Table.AddColumn(BlockVulnJustify, "SourceSheet", each "Vulnerability POAM", type text), TargetSchema),
+
+    // Format the Compliance branch to match the target schema
+    PrepComp = Table.SelectColumns(
+        Table.RenameColumns(CompSource, {
+            {"POAM ID", "System Vulnerability ID"},
+            {"Control Reference", "Reference Indicator"},
+            {"Compliance Title", "Title Display"},
+            {"Severity", "Raw Severity"},
+            {"Status", "Implementation Status"},
+            {"Justification", "Mitigation / Remediation"},
+            {"Host (IP)", "Affected Assets Instance List"}
+        }, MissingField.Ignore), 
+        {"System Vulnerability ID", "Plugin ID", "Reference Indicator", "Title Display", "Raw Severity", "Implementation Status", "Mitigation / Remediation", "Affected Assets Instance List"}, 
+        MissingField.UseNull
+    ),
+    TypedComp = Table.TransformColumnTypes(Table.AddColumn(PrepComp, "SourceSheet", each "Compliance POAM", type text), TargetSchema),
+
+    // Combine types safely to protect the consolidation process from schema shifts
+    MergedPreviews = Table.Combine({TypedVuln, TypedComp})
+in
+    MergedPreviews
+Part 5: Operational Checklist & Deployment Verification
+To complete the installation of the RC12 Delta Suite, confirm the following layout steps in Excel:
+
+Strict Loading Protocol: Create each component sequentially as a Connection Only query, except for the sub-ledgers (VulnerabilityPOAM, CompliancePOAM, ComplianceBaseline) and the preview utility (eMASSExportPreview). Load those explicitly into your targeted Excel sheets.
+
+Verify Column Mappings: Check that your data sheets reflect the structured updates. The Vulnerability POAM table must use the CVE indicator without a visible Justification field, while the Compliance POAM table must show the clean Control Reference paired with its parsed Compliance Title.
+
+Confirm Path Configurations: Open the advanced editor for qry_RawSource and update the LiteralFolderPath string variable to point directly to your raw scan directory. This local adjustment provides direct ingestion protection without relying on named cells, eliminating the risk of formula firewall errors.

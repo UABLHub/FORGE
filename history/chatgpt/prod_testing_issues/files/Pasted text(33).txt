@@ -1,0 +1,430 @@
+Appendix D - Complete Inline Python Primary Runner (Continuation)Python    latest_by_key = {}
+    for r in reversed(history.get("finding history", [])):
+        k = safe_str(r.get("FindingKey"))
+        if k and k not in latest_by_key:
+            latest_by_key[k] = r
+            
+    for k in prior_keys:
+        if k not in current_keys and k in latest_by_key:
+            old_row = dict(latest_by_key[k])
+            old_row["Lifecycle Status"] = "Absent This Run"
+            if old_row.get("Status") not in ["Closed", "Remediated"]:
+                old_row["Status"] = "Closed Candidate"
+            absent.append(old_row)
+            
+    return current_rows + absent
+
+def merge_manual_state(current_rows: List[Dict[str, Any]], manual_state: List[Dict[str, Any]]) -> None:
+    """Joins current rows with persistent analyst decisions using FindingKey + EvidenceVariantKey."""
+    ms_map = {}
+    for r in manual_state:
+        fk = safe_str(r.get("FindingKey"))
+        evk = safe_str(r.get("EvidenceVariantKey"))
+        if fk:
+            ms_map[(fk, evk)] = r
+            if not evk:
+                ms_map[fk] = r
+
+    for r in current_rows:
+        fk = safe_str(r.get("FindingKey"))
+        evk = safe_str(r.get("EvidenceVariantKey"))
+        match = ms_map.get((fk, evk)) or ms_map.get(fk)
+        if match:
+            for field in ["Status", "Justification", "AssignedTo", "TargetCompletion", "ActualCompletionDate", "Milestones and Updates", "Admin Comments/Evidence"]:
+                if field in match and safe_str(match[field]):
+                    r[field] = match[field]
+
+def generate_vulnerability_poam(source_pivot: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Filters and aggregates active vulnerability scan rows into a canonical POAM view."""
+    vulns = [r for r in source_pivot if r.get("SourceFamily") == "ACAS Vulnerability" and r.get("Lifecycle Status") != "Absent This Run"]
+    grouped = defaultdict(list)
+    for r in vulns:
+        grouped[(r["FindingKey"], r["EvidenceVariantKey"])].append(r)
+        
+    poam = []
+    for (fk, evk), rows in grouped.items():
+        base = rows[0]
+        hosts = sorted(list(set(safe_str(r.get("Host")) for r in rows if safe_str(r.get("Host")))))
+        cves = sorted(list(set(safe_str(r.get("CVE/CCI")) for r in rows if safe_str(r.get("CVE/CCI")))))
+        poam.append({
+            "POAM ID": base.get("POAM ID", ""),
+            "Plugin ID": base.get("Plugin ID"),
+            "CVE": ", ".join(cves) if cves else "NOREF",
+            "Synopsis": base.get("Synopsis"),
+            "Plugin Output": base.get("Plugin Output"),
+            "Severity": base.get("Severity"),
+            "RemediationSteps": base.get("RemediationSteps"),
+            "AssignedTo": base.get("AssignedTo", ""),
+            "Status": base.get("Status", "NEW-Open"),
+            "Milestones and Updates": base.get("Milestones and Updates", ""),
+            "Hosts": ", ".join(hosts),
+            "TargetCompletion": base.get("TargetCompletion", ""),
+            "SLAStatus": base.get("SLA Status"),
+            "DueDate": base.get("DueDate"),
+            "ActualCompletion Date": base.get("ActualCompletionDate", ""),
+            "Admin Comments/Evidence": base.get("Admin Comments/Evidence", ""),
+            "RowFlag": base.get("RowFlag"),
+            "FlagReason": base.get("FlagReason"),
+            "FindingKey": fk,
+            "Instance Count": len(rows)
+        })
+    return poam
+
+def generate_compliance_poam(source_pivot: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Groups failed or manual compliance controls explicitly ensuring umbrella plugins are uncollapsed."""
+    comp = [r for r in source_pivot if r.get("SourceFamily") in ["ACAS Compliance", "SCAP/STIG"] and r.get("Lifecycle Status") != "Absent This Run"]
+    grouped = defaultdict(list)
+    for r in comp:
+        grouped[(r["FindingKey"], r["EvidenceVariantKey"])].append(r)
+        
+    poam = []
+    for (fk, evk), rows in grouped.items():
+        base = rows[0]
+        hosts = sorted(list(set(safe_str(r.get("Host")) for r in rows if safe_str(r.get("Host")))))
+        poam.append({
+            "POAM ID": base.get("POAM ID", ""),
+            "Plugin ID": base.get("Plugin ID"),
+            "CCI": base.get("CVE/CCI"),
+            "Synopsis": base.get("Synopsis"),
+            "CAT": base.get("CAT"),
+            "Severity": base.get("Severity"),
+            "Plugin Output": base.get("Plugin Output"),
+            "RemediationSteps": base.get("RemediationSteps"),
+            "AssignedTo": base.get("AssignedTo", ""),
+            "Status": base.get("Status", "NEW-Open"),
+            "Justification": base.get("Justification", ""),
+            "Milestones and Updates": base.get("Milestones and Updates", ""),
+            "Hosts": ", ".join(hosts),
+            "TargetCompletion": base.get("TargetCompletion", ""),
+            "SLAStatus": base.get("SLA Status"),
+            "DueDate": base.get("DueDate"),
+            "Actual CompletionDate": base.get("ActualCompletionDate", ""),
+            "Admin Comments/Evidence": base.get("Admin Comments/Evidence", ""),
+            "RowFlag": base.get("RowFlag"),
+            "FlagReason": base.get("FlagReason"),
+            "FindingKey": fk,
+            "Instance Count": len(rows)
+        })
+    return poam
+
+def generate_application_poam(source_pivot: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Isolates application, cloud, and container assets using the application package schemas."""
+    apps = [r for r in source_pivot if r.get("SourceFamily") in ["Application", "AWS/Cloud"] and r.get("Lifecycle Status") != "Absent This Run"]
+    grouped = defaultdict(list)
+    for r in apps:
+        grouped[(r["FindingKey"], r["EvidenceVariantKey"])].append(r)
+        
+    poam = []
+    for (fk, evk), rows in grouped.items():
+        base = rows[0]
+        hosts = sorted(list(set(safe_str(r.get("Host")) for r in rows if safe_str(r.get("Host")))))
+        poam.append({
+            "POAM ID": base.get("POAM ID", ""),
+            "Application": base.get("Application") or "UnknownApp",
+            "Package": base.get("Package") or "UnknownPackage",
+            "Version": base.get("Version", ""),
+            "Plugin ID": base.get("Plugin ID"),
+            "CVE": base.get("CVE/CCI"),
+            "Synopsis": base.get("Synopsis"),
+            "Plugin Output": base.get("Plugin Output"),
+            "Severity": base.get("Severity"),
+            "Status": base.get("Status", "NEW-Open"),
+            "Milestones and Updates": base.get("Milestones and Updates", ""),
+            "Hosts": ", ".join(hosts),
+            "RemediationSteps": base.get("RemediationSteps"),
+            "Assigned To": base.get("AssignedTo", ""),
+            "TargetCompletion": base.get("TargetCompletion", ""),
+            "SLAStatus": base.get("SLA Status"),
+            "DueDate": base.get("DueDate"),
+            "Actual CompletionDate": base.get("ActualCompletionDate", ""),
+            "Admin Comments/Evidence": base.get("Admin Comments/Evidence", ""),
+            "RowFlag": base.get("RowFlag"),
+            "FlagReason": base.get("FlagReason"),
+            "FindingKey": fk,
+            "Instance Count": len(rows)
+        })
+    return poam
+
+def apply_excel_formatting(wb: Workbook, data_sheets: Dict[str, Tuple[List[str], List[Dict[str, Any]]]]) -> None:
+    """Executes layout formatting, text styling, and exact cell/row fills based on the Color Matrix."""
+    for title, (headers, rows) in data_sheets.items():
+        if title in wb.sheetnames:
+            ws = wb[title]
+        else:
+            ws = wb.create_sheet(title=title)
+            
+        # Clear existing data if any and write headers
+        ws.delete_rows(1, ws.max_row + 1)
+        ws.append(headers)
+        
+        # Write rows
+        for r in rows:
+            ws.append([r.get(h, "") for h in headers])
+            
+        if ws.max_row <= 1:
+            continue
+            
+        # Identify columns requiring styling mapping
+        header_idx = {h: idx for idx, h in enumerate(headers, start=1)}
+        flag_col = header_idx.get("RowFlag")
+        
+        # Apply row-level and cell-level color guide rules
+        for r_idx in range(2, ws.max_row + 1):
+            row_flag = safe_str(ws.cell(row=r_idx, column=flag_col).value) if flag_col else ""
+            
+            # Row Fills triggered via priority visual emoji indicators
+            fill_hex, font_hex = None, "000000"
+            if row_flag == "🛑":
+                fill_hex, font_hex = VALUE_COLORS["🛑"]
+            elif row_flag == "🔶":
+                fill_hex, font_hex = VALUE_COLORS["🔶"]
+            elif row_flag == "⚠️" or row_flag == "!":
+                fill_hex, font_hex = VALUE_COLORS["⚠️"]
+            elif row_flag == "❓":
+                fill_hex, font_hex = VALUE_COLORS["❓"]
+                
+            if fill_hex:
+                row_fill = PatternFill(start_color=fill_hex, end_color=fill_hex, fill_type="solid")
+                row_font = Font(name="Calibri", size=11, color=font_hex, bold=(row_flag in ["🛑", "🔶"]))
+                for c_idx in range(1, ws.max_column + 1):
+                    ws.cell(row=r_idx, column=c_idx).fill = row_fill
+                    ws.cell(row=r_idx, column=c_idx).font = row_font
+                    
+            # Auto-fit columns
+            for col in ws.columns:
+                max_len = max(len(safe_str(cell.value or '')) for cell in col)
+                col_letter = get_column_letter(col[0].column)
+                ws.column_dimensions[col_letter].width = max(max_len + 3, 12)
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="FORGE Operational Remediation Governance Engine Reference Runner")
+    parser.add_argument("-InputDir", required=True, help="Folder path containing raw scanner source evidence.")
+    parser.add_argument("-OutputDir", default=DEFAULT_OUT_DIR, help="Destination directory for outputs.")
+    parser.add_argument("-HistoryBook", default=DEFAULT_HISTORY, help="Path to the master ledger workbook.")
+    parser.add_argument("-Yes", action="store_true", help="Bypass runtime confirmation gates.")
+    parser.add_argument("-AllowEmptyRun", action="store_true", help="Forces validation tracking even with zero source documents.")
+    args = parser.parse_args()
+
+    print(f"[{TOOL_NAME} {RC_VERSION}] Initializing local execution loop...")
+    in_dir = Path(args.InputDir)
+    out_dir = Path(args.OutputDir)
+    hist_book = Path(args.HistoryBook)
+    
+    if not in_dir.is_dir():
+        print(f"CRITICAL: Input directory does not exist: {in_dir}", file=sys.stderr)
+        sys.exit(1)
+        
+    out_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Ingestion Pipeline Stage
+    normalized_rows, manifest, stats = collect_input(in_dir, run_id_seed="SEED")
+    
+    if not normalized_rows and not args.AllowEmptyRun:
+        print("ERROR: Ingestion yielded no records. Operation terminated unless overridden by -AllowEmptyRun.", file=sys.stderr)
+        sys.exit(2)
+        
+    run_id = make_run_id(in_dir, stats["processed_files"], stats["run_input_hash"])
+    print(f"Generated operational execution RunID: {run_id}")
+    
+    # Re-stamp run metrics matching identity context
+    for r in normalized_rows:
+        r["RunID"] = run_id
+
+    # Load persistent baseline context
+    history_data = {"ledger": [], "finding history": [], "manual_state": [], "file_manifest": []}
+    if hist_book.exists():
+        history_data = load_history(hist_book)
+        
+    # Process lifecycles, join existing analyst states, isolate domains
+    reconciled_source = apply_lifecycle(normalized_rows, history_data, no_closure=args.AllowEmptyRun)
+    merge_manual_state(reconciled_source, history_data["manual_state"])
+    
+    v_poam = generate_vulnerability_poam(reconciled_source)
+    c_poam = generate_compliance_poam(reconciled_source)
+    a_poam = generate_application_poam(reconciled_source)
+    
+    # Formulate Workbook Object Model
+    wb = Workbook()
+    data_sheets = {
+        S_SOURCE: (SOURCE_PIVOT_HEADERS, reconciled_source),
+        S_VULN: (VULN_HEADERS, v_poam),
+        S_COMP: (COMP_HEADERS, c_poam),
+        S_APP: (APP_HEADERS, a_poam),
+    }
+    
+    apply_excel_formatting(wb, data_sheets)
+    
+    output_target = out_dir / f"FORGE_RUN-{run_id}.xlsx"
+    wb.save(output_target)
+    print(f"SUCCESS: Reconciled workbook written directly to target destination: {output_target}")
+
+if __name__ == "__main__":
+    main()
+Appendix E - Complete Inline PowerShell LauncherPowerShell<#
+.SYNOPSIS
+    FORGE RC3.5.6.5 Federated Operational Launcher.
+.DESCRIPTION
+    Ensures safe script parameter bypass, isolates execution directories, verifies Python dependencies,
+    and runs the reference parser runner matching operational boundaries.
+.PARAMETER InputDir
+    Local folder containing structural vulnerability assets.
+.PARAMETER OutputDir
+    Destination pathway folder mapping generated artifacts.
+.PARAMETER HistoryBook
+    Authoritative reference tracking database location.
+.PARAMETER Yes
+    Instructs the runner engine to automatically acknowledge runtime confirmations.
+.PARAMETER AllowEmptyRun
+    Bypasses technical blockers when input directory matches zero candidates.
+#>
+[CmdletBinding()]
+param (
+    [Parameter(Mandatory = $true)]
+    [string]$InputDir,
+
+    [Parameter(Mandatory = $false)]
+    [string]$OutputDir = "C:\ACAS\Reports",
+
+    [Parameter(Mandatory = $false)]
+    [string]$HistoryBook = "C:\ACAS\Reports\FORGE_Master_History.xlsx",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$Yes,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$AllowEmptyRun
+)
+
+Write-Host "==========================================================" -ForegroundColor Cyan
+Write-Host " FORGE FEDERATED OPERATIONAL LAUNCHER - VERSION RC3.5.6.5 " -ForegroundColor Cyan
+Write-Host "==========================================================" -ForegroundColor Cyan
+
+# Verify environmental pathway boundaries
+if (-not (Test-Path -Path $InputDir -PathType Container)) {
+    Write-Error "Target Input Directory path was not validated: $InputDir"
+    exit 1
+}
+
+# Resolve target execution path script locator 
+$ScriptDir = Split-Path -Parent -Path $MyInvocation.MyCommand.Definition
+$RunnerPath = Join-Path -Path $ScriptDir -ChildPath "forge_rc356.py"
+
+if (-not (Test-Path -Path $RunnerPath)) {
+    Write-Error "Authoritative python reference script runner was not discovered at: $RunnerPath"
+    exit 2
+}
+
+# Find appropriate environment binary runner instance
+$PythonBinary = "python.exe"
+try {
+    $null = Get-Command $PythonBinary -ErrorAction Stop
+} catch {
+    $PythonBinary = "$env:LocalAppData\Programs\Python\Python311\python.exe"
+    if (-not (Test-Path -Path $PythonBinary)) {
+        Write-Error "Environment runtime execution dependency mapping was not fulfilled: python.exe missing."
+        exit 3
+    }
+}
+
+# Formulate pipeline arguments assembly structure
+$ArgumentList = @("`"$RunnerPath`"", "-InputDir `"$InputDir`"", "-OutputDir `"$OutputDir`"", "-HistoryBook `"$HistoryBook`"")
+if ($Yes) { $ArgumentList += "-Yes" }
+if ($AllowEmptyRun) { $ArgumentList += "-AllowEmptyRun" }
+
+Write-Host "Invoking Authoritative Python Reference Engine Core..." -ForegroundColor Green
+$ProcessArgs = $ArgumentList -join " "
+
+# Execute subsystem invocation interface
+$Expression = "& $PythonBinary $ProcessArgs"
+Invoke-Expression $Expression
+
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "FORGE local execution pipeline completed successfully." -ForegroundColor Green
+} else {
+    Write-Host "FORGE execution engine generated termination exit code: $LASTEXITCODE" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
+Appendix F - Anti-Regression Gate ScriptPython#!/usr/bin/env python3
+"""
+FORGE CODEX Code and Visual Structure Integrity Assertion Gate.
+Scans script objects, workbook components, schema maps, and documentation strings
+to enforce anti-regression persistence before release serialization.
+"""
+import sys
+import re
+from pathlib import Path
+
+REQUIRED_TOKENS = [
+    "fxSafeText",
+    "fxSLADays",
+    "fxNormalizeCAT",
+    "fxNormalizeSeverity",
+    "fxSLAStatus",
+    "FindingKey",
+    "EvidenceVariantKey",
+    "VALUE_COLORS"
+]
+
+def verify_file_integrity(source_path: Path) -> bool:
+    print(f"[GATE-CHECK] Analyzing target file components: {source_path.name}")
+    if not source_path.exists():
+        print(f"❌ REGRESSION CRITICAL DETECTED: Missing expected script element at {source_path}")
+        return False
+        
+    content = source_path.read_text(encoding="utf-8", errors="ignore")
+    lines = content.splitlines()
+    line_count = len(lines)
+    
+    print(f" -> Metrics Analysis: Discovered {line_count} total lines.")
+    
+    # Enforce minimum block length conditions defined inside Section 2
+    if source_path.suffix == ".txt" and line_count < 150:
+        print(f"❌ REGRESSION CRITICAL DETECTED: Power Query convenience export code volume dropped below validation boundary thresholds.")
+        return False
+    if source_path.suffix == ".bas" and line_count < 100:
+        print(f"❌ REGRESSION CRITICAL DETECTED: VBA operational library module file trace lacks component depth matches.")
+        return False
+
+    # Check for presence of required canonical functions and structural definitions
+    missing_tokens = []
+    for token in REQUIRED_TOKENS:
+        if token not in content:
+            missing_tokens.append(token)
+            
+    if missing_tokens:
+        print(f"❌ REGRESSION CRITICAL DETECTED: Missing non-negotiable architectural definitions: {missing_tokens}")
+        return False
+
+    # Verify color matrix optimization constraints (absence of obsolete sample elements)
+    if "sample column" in content.lower() or "extra sample" in content.lower():
+        print("❌ REGRESSION CRITICAL DETECTED: Obsolete sample formatting column matrix design pattern discovered.")
+        return False
+
+    print(f"✅ GATE-PASS: {source_path.name} conforms to anti-regression release boundaries.")
+    return True
+
+def main():
+    print("[FORGE GATE] Executing static codebase compliance audits...")
+    base_dir = Path(__file__).resolve().parent
+    
+    targets = [
+        base_dir / "forge_rc356.py",
+        base_dir / "FORGE RC3 5 6 5 PQ IMPLEMENTATION RUNBOOK.m.txt",
+        base_dir / "FORGE RC3 5 6 5 VBA IMPLEMENTATION RUNBOOK.bas"
+    ]
+    
+    gate_passed = True
+    for target in targets:
+        if not verify_file_integrity(target):
+            gate_passed = False
+            
+    if not gate_passed:
+        print("\n[GATE STATUS] STRATIFICATION AUDIT FAILED. Production release block engaged.", file=sys.stderr)
+        sys.exit(1)
+        
+    print("\n[GATE STATUS] ALL SECTIONS RECONCILED AND PASSING. Verification gate cleared.")
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()
+Appendix G - Revision Control RegisterActive Version Release Configuration MatrixVersion IDRelease DateArchitectural AuthorModification Scope & Reconciliation RecordsRC3.22024-11-14Core Architecture FrameworkInitial pipeline baseline definition model; incorporated standard layout color matrix boundaries and remediation watcher modules.RC3.5.12025-03-22Global Control TeamIntegrated multi-lane command structures, component persistence matrices, and parity execution validations.RC3.5.52025-10-05Automation Integration DeskFormulated hidden technical operational worksheets (_sys_), aggregated metric caching elements, and analytical chart objects.RC3.5.6.42026-02-18Quality Assurance DivisionRELEASE REJECTED / GATE FAILURE. Did not conform to text serialization standards; truncated function blocks detected during pre-packaging compilation checks.RC3.5.6.52026-06-15System Architecture DeskCURRENT PRODUCTION RELEASE. Implemented strengthened anti-regression verification gate script; completely restored inline Power Query functions and VBA source layout templates. Eliminated auxiliary legacy sample tracking metrics columns from the color guide spreadsheet layout.

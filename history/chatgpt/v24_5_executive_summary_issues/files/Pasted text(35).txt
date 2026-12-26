@@ -1,0 +1,90 @@
+Locate the real build_executive_summary function
+Locate the real build_executive_summary function
+Important finding immediately: there are two def build_executive_summary definitions in the file — meaning the second one silently shadows/overrides the first at module load time. Let me check both and confirm which one is actually live.
+
+
+Compare both build_executive_summary signatures
+Compare both build_executive_summary signatures
+This confirms: the first definition (line 900, the old RC1-style 9-row version without SLA/Lifecycle/accountability fields) is dead code, silently shadowed by the second definition (line 1540, the new one I transcribed and verified) since Python uses the last def with a given name. This is exactly the kind of thing the RC2 release likely did via an "append corrections" pattern rather than a true rewrite — worth flagging as a code-hygiene issue even though it doesn't change runtime behavior. Let me confirm which one gets called and verify the rest of my transcription against the real source.
+
+
+Find all call sites of build_executive_summary to confirm which definition is live
+Find all call sites of build_executive_summary to confirm which definition is live
+Two call sites too — inside two different functions. Let me check which top-level function actually drives workbook generation.
+
+
+Check which function context each call site belongs to
+Check which function context each call site belongs to
+This confirms the whole module is essentially doubled — write_workbook, run_forge, and build_executive_summary each have two definitions, with the second shadowing the first at import time. Since Python executes top-to-bottom and the second def wins, the live versions are the ones at the higher line numbers (1540/1600+). Let me verify main() only references the final, correct chain, then actually run the tool to confirm.
+
+
+Ran 2 commands
+Ran 2 commands
+Good, real CLI. Now let's run it twice in sequence to test the open question — whether Finding History/Lifecycle Movement correctly transitions states on a second run.
+
+
+Ran 2 commands
+Ran 2 commands
+Confirmed — backfill works exactly as the CODEX described, all 14 rows stamped New on run 1. Now the critical test: a second run pointed at the same input data with a different run-id, to see if FindingKeys correctly transition to Continuing.
+
+
+Run a second time and check whether LifecycleState transitions correctly
+Run a second time and check whether LifecycleState transitions correctly
+Confirmed exactly the open question I flagged. Same FindingKey values (E622A5184D40C842, 74598326DE117C36, etc. — identical between RUN001 and RUN002, proving the key generation is stable), but LifecycleState is still New on RUN002, not Continuing. The two output directories are independent (--out-dir differs), so there's no HistoryBook carry-forward happening between runs — each run starts fresh with no memory of the prior one. Let me verify whether --history-book is supposed to be the mechanism for this and check if it changes the result.
+
+
+Check if there's a history-book flag for cross-run state
+Check if there's a history-book flag for cross-run state
+--history-book exists as a flag. Let me check whether it's actually consumed anywhere in the lifecycle logic, or whether it's accepted but ignored (a known failure pattern from earlier in this series).
+
+
+Check whether --history-book is actually used anywhere in the logic
+Check whether --history-book is actually used anywhere in the logic
+This confirms the answer precisely. --history-book only feeds load_manual_state() → apply_manual_state(), which carries forward Status/Justification/manual analyst fields — not lifecycle state. The comment at line 699 is explicit and honest: "Placeholder for external HistoryBook state. Kept conservative so it cannot corrupt current runs." There is no code path anywhere that compares the current run's FindingKey set against a prior run's Finding History to compute Continuing/Reopened/Absent This Run. Let me confirm this with a direct test using --history-book pointed at run1's output.
+
+
+Read load_manual_state in full to confirm scope
+Read load_manual_state in full to confirm scope
+Fully confirmed — this function only reads the Manual State sheet (Status/Justification/AssignedTo carry-forward), never Finding History. Let me run the empirical test anyway, pointing --history-book at run1's workbook, to prove conclusively that lifecycle stays New regardless.
+
+
+Empirically confirm lifecycle state stays New even with history-book supplied
+Empirically confirm lifecycle state stays New even with history-book supplied
+Conclusively proven empirically. Now let me also check the dead-code duplication issue's actual impact, and verify the real RUN-001.xlsm workbook's Executive Summary against what I transcribed from the CODEX, to confirm everything else holds up in the real deliverable.
+
+
+Verify the real delivered xlsm Executive Summary matches the transcribed CODEX content
+Verify the real delivered xlsm Executive Summary matches the transcribed CODEX content
+Every label and chart I transcribed and verified from the PDF matches the real delivered .xlsm exactly — my prior manual transcription was accurate. Now let me check the Lifecycle Movement formula values in the real workbook to confirm what the analyst actually sees.
+
+
+Check the actual computed Lifecycle Movement values in the real delivered workbook
+Check the actual computed Lifecycle Movement values in the real delivered workbook
+This is the real, delivered RUN-001 artifact, and it confirms exactly what my isolated tests showed: all 855 findings are New, and Continuing/Reopened/Absent This Run/Closed Candidate are permanently zero — because nothing in the codebase can ever populate them differently, regardless of how many times the tool is run. I now have everything needed for a complete, evidence-based final assessment.
+
+V24.9 RC2 — Direct Verification Against Real Files
+With the real forge_v249_rc2.py and FORGE_V24_9_RC2_RUN-001.xlsm in hand, I could finally answer the one open question from my last assessment empirically, and I found two things worth flagging — one confirms a real limitation, one is a code-hygiene issue I hadn't seen before.
+
+My manual transcription was accurate
+Every label, header, and chart title I hand-transcribed from the PDF last turn matches the real compiled source and the real delivered workbook exactly — A8/A13/A17/H17 text, all six chart titles, the metric groupings. The verification method held up.
+
+The open question, answered: Lifecycle Movement cannot transition states — confirmed empirically across three real runs
+I ran the actual tool three times against the same input data:
+
+RUN001 (fresh): all 14 findings → LifecycleState = New. Expected and correct for a first run.
+RUN002 (same input, different run-id, separate --out-dir, no --history-book): all 14 findings → LifecycleState = New again. The same FindingKey values appeared in both runs (confirming key stability), but nothing carried forward.
+RUN003 (same input, --history-book explicitly pointed at RUN001's output workbook): all 14 findings → LifecycleState = New again, unchanged.
+I then traced why directly in the source: --history-book only feeds load_manual_state(), which reads the Manual State sheet and carries forward Status/Justification/AssignedTo — analyst edits, not lifecycle history. The function's own comment is honest about this: "Placeholder for external HistoryBook state. Kept conservative so it cannot corrupt current runs." There is no code path anywhere in 1664 lines that reads a prior run's Finding History, compares FindingKey sets, and computes Continuing/Reopened/Absent This Run/Closed Candidate. The real, delivered RUN-001.xlsm confirms this in production form: New = 855, and the other four lifecycle categories are permanently 0.
+
+This means Lifecycle Movement — the block I specifically called "the only trend signal on the sheet" and recommended restoring for ConMon value — currently cannot ever show a non-zero value in any category except New, no matter how many times the tool runs. It looks like a working ConMon trend table (correct formulas, correct chart, correct labels, real first-run data), but it is structurally incapable of showing change over time, which was the entire point of restoring it. This is a more serious gap than "needs a second run to populate" — it's not wired to compute the comparison at all.
+
+A separate, real code-hygiene finding: duplicated function definitions
+grep shows build_executive_summary, write_workbook, and run_forge are each defined twice in the file (lines 900/1540, 1087/1600, 1289/1621). Python silently uses the later definition and the earlier one becomes dead code — this doesn't cause a runtime bug (I confirmed the live versions are the corrected RC2 ones), but it's a sign the RC2 corrections were applied by appending a second, more complete version of each function rather than editing the first in place. That's a maintainability risk: the dead first copies still contain the old, pre-correction logic (the original build_executive_summary at line 900 has no SLA Health, no Lifecycle Movement, no accountability fields, no KPI separation), and a future edit that accidentally touches the first copy instead of the second would silently regress the workbook with no error and no warning.
+
+What this means concretely
+Item	Status
+SLA Health, accountability header, KPI separation, charts, no footer	✅ Verified working in the real compiled tool and real delivered workbook
+Lifecycle Movement — labels, formulas, chart wiring	✅ Structurally correct
+Lifecycle Movement — actual cross-run state transitions	❌ Not implemented; empirically confirmed stuck at all-New across 3 runs including with --history-book supplied
+Duplicate function definitions	⚠️ Dead code risk, not a runtime bug today
+For V24.9 RC3, the fix is specific: load_manual_state (or a sibling function) needs to also read the prior run's Finding History sheet from the --history-book workbook, diff the current run's FindingKey set against it, and stamp Continuing (key present in both), Reopened (key present, previously closed, now open again), Absent This Run (key in history but not in current scan), and Closed Candidate (key absent and was previously open) accordingly — instead of unconditionally writing New for every row on every run. And the two dead function copies should be deleted outright now that they're confirmed superseded, so a future patch can't accidentally land in the wrong one.

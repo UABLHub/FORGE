@@ -1,0 +1,389 @@
+An architectural deep-dive into the FORGE V24.9 (RC10/RC11) engine reveals that its runtime failures are not isolated bugs. They are structural contradictions between how Power Query handles dynamic tables and how security scanners change their schemas.
+
+When your workbook crashes with errors like The column 'RemediationSteps' of the table wasn't found, it means a scan file dropped a column, and the downstream queries collapsed because they were programmed with static expectations.
+
+To establish true standalone Power Query stability, we must shift from a reactive patch model to a defensive schema injection architecture. Below is the comprehensive structural audit, followed by the complete production-grade, hardened code blocks for your core data engine queries.
+
+Part 1: Structural Audit & Logic Gap Analysis
+  [Raw Ingestion Source] ──► (schema mutations / missing columns)
+           │
+           ▼
+ [Defensive Schema Hardening] ◄── Inject missing canonical keys as nulls
+           │
+           ▼
+   [qry_SourcePivot] ───────► Distribute guaranteed uniform columns
+           │
+     ┌─────┼────────┐
+     ▼     ▼        ▼
+  [Vuln] [Comp]  [App] ─────► Grouping functions run error-free
+     │     │        │
+     └─────┼────────┘
+           ▼
+ [qry_eMASSExportPreview] ──► Explicitly type columns before appending
+1. The Dynamic Schema Clash (Root of the RemediationSteps Failure)
+The Gap: In the original RC10/RC11 code cards, the sub-ledger queries (qry_VulnerabilityPOAM, etc.) run a Table.Group operation that calls explicit data extraction functions like FirstText(_, "RemediationSteps"). If the input source file lacks that column, Table.Column throws an immediate fatal exception.
+
+The Structural Fix: Instead of trying to catch the error locally inside each grouping function, we apply a global Schema Insurance Pattern directly inside qry_SourcePivot. Before grouping happens, we verify the table against a master list of canonical columns. Any column dropped by the scanner is automatically injected back into the table as an empty text/null column.
+
+2. Empty Sub-Ledger Type Pollution in eMASS Previews
+The Gap: When a specific sub-ledger contains zero rows for a given scan (e.g., zero application vulnerabilities found), Power Query sets its column types to none. When Table.Combine attempts to merge a typed column with a none column, the entire execution halts with a type clash error.
+
+The Structural Fix: The appender block must perform explicit type-coercion using Table.TransformColumnTypes on each input branch before execution reaches Table.Combine.
+
+3. Cross-Query Dependency and the Data Source Firewall
+The Gap: Merging external variables from qry_Parameters directly into calculations within RawSource or NormalizedSource can trigger Excel’s internal Formula.Firewall error.
+
+The Structural Fix: We enforce strict separation of the ingestion layer from the transformation layer. All external configuration criteria are encapsulated cleanly in late-stage transformation queries.
+
+Part 2: Complete Hardened Query Architecture
+Replace your existing query logic in the Advanced Editor with these fully implemented, hardened production blocks.
+
+1. Core Routing Layer: qry_SourcePivot
+This query serves as the structural shield for the workbook. It verifies all columns required by downstream trackers and automatically injects them if they are absent from the scanner data.
+
+Code snippet
+let
+    Source = qry_NormalizedSource,
+
+    // Define the absolute canonical schema required by all sub-ledgers
+    CanonicalSchema = {
+        "FindingKey", "POAMRowKey", "SourceFamily", "Plugin ID", "CVE/CCI", 
+        "Synopsis", "Plugin Output", "Package/Component", "Installed Version", 
+        "Fixed Version", "Severity", "CAT", "RemediationSteps", "AssignedTo", 
+        "Status", "Justification", "Milestones and Updates", "HostText", 
+        "TargetCompletion", "LastModified", "DueDate", "SLAStatus", 
+        "ActualCompletionDate", "Admin Comments/Evidence", "EvidenceVariantKey"
+    },
+
+    // Identify which canonical columns are missing from the current raw source
+    MissingColumns = List.Select(CanonicalSchema, each not Table.HasColumns(Source, {_})),
+
+    // Dynamically inject missing columns as text-typed null entries to protect downstream groupings
+    HardenedSource = List.Accumulate(
+        MissingColumns, 
+        Source, 
+        (state, current) => Table.AddColumn(state, current, each null, type text)
+    ),
+
+    // Force strict structural enforcement of types across sensitive data slots
+    TypedSource = Table.TransformColumnTypes(HardenedSource, {
+        {"Plugin ID", type text},
+        {"CVE/CCI", type text},
+        {"Synopsis", type text},
+        {"Severity", type text},
+        {"Status", type text},
+        {"HostText", type text}
+    })
+in
+    TypedSource
+2. Sub-Ledger Layer: qry_VulnerabilityPOAM
+Code snippet
+let
+    Source = qry_SourcePivot,
+
+    Filtered = Table.SelectRows(Source, each 
+        fxSafeText([SourceFamily]) = "Vulnerability" and 
+        fxSafeText([Status]) <> "Closed"
+    ),
+
+    // Safe extraction helper functions that isolate missing column structural errors
+    TextJoin = (tbl as table, col as text) as text =>
+        if Table.HasColumns(tbl, {col}) then 
+            Text.Combine(List.Distinct(List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""})), "; ")
+        else "",
+
+    FirstText = (tbl as table, col as text) as text =>
+        let vals = if Table.HasColumns(tbl, {col}) then List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""}) else {}
+        in if List.Count(vals) > 0 then vals{0} else "",
+
+    FirstAny = (tbl as table, col as text) as any =>
+        let vals = if Table.HasColumns(tbl, {col}) then List.RemoveNulls(Table.Column(tbl, col)) else {}
+        in if List.Count(vals) > 0 then vals{0} else null,
+
+    HostJoin = (tbl as table) as text =>
+        Text.Combine(List.Distinct(List.RemoveItems(Table.Column(tbl, "HostText"), {""})), "; "),
+
+    Grouped = Table.Group(Filtered, {"FindingKey", "POAMRowKey"}, {
+        {"Plugin ID", each FirstText(_, "Plugin ID"), type text},
+        {"CVE/CCI", each FirstText(_, "CVE/CCI"), type text},
+        {"Synopsis", each FirstText(_, "Synopsis"), type text},
+        {"Plugin Output", each FirstText(_, "Plugin Output"), type text},
+        {"Package/Component", each FirstText(_, "Package/Component"), type text},
+        {"Installed Version", each FirstText(_, "Installed Version"), type text},
+        {"Fixed Version", each FirstText(_, "Fixed Version"), type text},
+        {"Severity", each FirstText(_, "Severity"), type text},
+        {"RemediationSteps", each FirstText(_, "RemediationSteps"), type text},
+        {"AssignedTo", each FirstText(_, "AssignedTo"), type text},
+        {"Status", each FirstText(_, "Status"), type text},
+        {"Justification", each FirstText(_, "Justification"), type text},
+        {"Milestones and Updates", each FirstText(_, "Milestones and Updates"), type text},
+        {"Hosts", each HostJoin(_), type text},
+        {"TargetCompletion", each FirstAny(_, "TargetCompletion"), type any},
+        {"LastModified", each FirstAny(_, "LastModified"), type any},
+        {"DueDate", each FirstAny(_, "DueDate"), type any},
+        {"SLAStatus", each FirstText(_, "SLAStatus"), type text},
+        {"ActualCompletionDate", each FirstAny(_, "ActualCompletionDate"), type any},
+        {"Admin Comments/Evidence", each FirstText(_, "Admin Comments/Evidence"), type text},
+        {"EvidenceVariantKeyList", each TextJoin(_, "EvidenceVariantKey"), type text},
+        {"SourceRowCount", each Table.RowCount(_), Int64.Type}
+    }),
+
+    Indexed = Table.AddIndexColumn(Grouped, "POAM Index", 1, 1, Int64.Type),
+    AddID = Table.AddColumn(Indexed, "POAM ID", each "VUL" & Text.PadStart(Text.From([POAM Index]), 5, "0"), type text),
+
+    Output = Table.SelectColumns(AddID, {
+        "POAM ID", "Plugin ID", "CVE/CCI", "Synopsis", "Plugin Output", "Package/Component", 
+        "Installed Version", "Fixed Version", "Severity", "RemediationSteps", "AssignedTo", 
+        "Status", "Justification", "Milestones and Updates", "Hosts", "TargetCompletion", 
+        "LastModified", "DueDate", "SLAStatus", "ActualCompletionDate", "Admin Comments/Evidence", 
+        "FindingKey", "POAMRowKey", "EvidenceVariantKeyList", "SourceRowCount"
+    }, MissingField.UseNull)
+in
+    Output
+3. Sub-Ledger Layer: qry_CompliancePOAM
+Code snippet
+let
+    Source = qry_SourcePivot,
+
+    Filtered = Table.SelectRows(Source, each 
+        fxSafeText([SourceFamily]) = "Compliance" and 
+        fxSafeText([Status]) <> "Closed" and 
+        fxSafeText([Severity]) <> "Low"
+    ),
+
+    TextJoin = (tbl as table, col as text) as text =>
+        if Table.HasColumns(tbl, {col}) then 
+            Text.Combine(List.Distinct(List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""})), "; ")
+        else "",
+
+    FirstText = (tbl as table, col as text) as text =>
+        let vals = if Table.HasColumns(tbl, {col}) then List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""}) else {}
+        in if List.Count(vals) > 0 then vals{0} else "",
+
+    FirstAny = (tbl as table, col as text) as any =>
+        let vals = if Table.HasColumns(tbl, {col}) then List.RemoveNulls(Table.Column(tbl, col)) else {}
+        in if List.Count(vals) > 0 then vals{0} else null,
+
+    HostJoin = (tbl as table) as text =>
+        Text.Combine(List.Distinct(List.RemoveItems(Table.Column(tbl, "HostText"), {""})), "; "),
+
+    Grouped = Table.Group(Filtered, {"FindingKey", "POAMRowKey"}, {
+        {"Plugin ID", each FirstText(_, "Plugin ID"), type text},
+        {"CVE/CCI", each FirstText(_, "CVE/CCI"), type text},
+        {"Synopsis", each FirstText(_, "Synopsis"), type text},
+        {"Plugin Output", each FirstText(_, "Plugin Output"), type text},
+        {"Severity", each FirstText(_, "Severity"), type text},
+        {"CAT", each FirstText(_, "CAT"), type text},
+        {"RemediationSteps", each FirstText(_, "RemediationSteps"), type text},
+        {"AssignedTo", each FirstText(_, "AssignedTo"), type text},
+        {"Status", each FirstText(_, "Status"), type text},
+        {"Justification", each FirstText(_, "Justification"), type text},
+        {"Milestones and Updates", each FirstText(_, "Milestones and Updates"), type text},
+        {"Hosts", each HostJoin(_), type text},
+        {"TargetCompletion", each FirstAny(_, "TargetCompletion"), type any},
+        {"LastModified", each FirstAny(_, "LastModified"), type any},
+        {"DueDate", each FirstAny(_, "DueDate"), type any},
+        {"SLAStatus", each FirstText(_, "SLAStatus"), type text},
+        {"ActualCompletionDate", each FirstAny(_, "ActualCompletionDate"), type any},
+        {"Admin Comments/Evidence", each FirstText(_, "Admin Comments/Evidence"), type text},
+        {"EvidenceVariantKeyList", each TextJoin(_, "EvidenceVariantKey"), type text},
+        {"SourceRowCount", each Table.RowCount(_), Int64.Type}
+    }),
+
+    Indexed = Table.AddIndexColumn(Grouped, "POAM Index", 1, 1, Int64.Type),
+    AddID = Table.AddColumn(Indexed, "POAM ID", each "COMP" & Text.PadStart(Text.From([POAM Index]), 5, "0"), type text),
+
+    Output = Table.SelectColumns(AddID, {
+        "POAM ID", "Plugin ID", "CVE/CCI", "Synopsis", "Plugin Output", "Severity", "CAT", 
+        "RemediationSteps", "AssignedTo", "Status", "Justification", "Milestones and Updates", 
+        "Hosts", "TargetCompletion", "LastModified", "DueDate", "SLAStatus", "ActualCompletionDate", 
+        "Admin Comments/Evidence", "FindingKey", "POAMRowKey", "EvidenceVariantKeyList", "SourceRowCount"
+    }, MissingField.UseNull)
+in
+    Output
+4. Sub-Ledger Layer: qry_ApplicationPOAM
+Code snippet
+let
+    Source = qry_SourcePivot,
+
+    Filtered = Table.SelectRows(Source, each 
+        fxSafeText([SourceFamily]) = "Application" and 
+        fxSafeText([Status]) <> "Closed"
+    ),
+
+    TextJoin = (tbl as table, col as text) as text =>
+        if Table.HasColumns(tbl, {col}) then 
+            Text.Combine(List.Distinct(List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""})), "; ")
+        else "",
+
+    FirstText = (tbl as table, col as text) as text =>
+        let vals = if Table.HasColumns(tbl, {col}) then List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""}) else {}
+        in if List.Count(vals) > 0 then vals{0} else "",
+
+    FirstAny = (tbl as table, col as text) as any =>
+        let vals = if Table.HasColumns(tbl, {col}) then List.RemoveNulls(Table.Column(tbl, col)) else {}
+        in if List.Count(vals) > 0 then vals{0} else null,
+
+    HostJoin = (tbl as table) as text =>
+        Text.Combine(List.Distinct(List.RemoveItems(Table.Column(tbl, "HostText"), {""})), "; "),
+
+    Grouped = Table.Group(Filtered, {"FindingKey", "POAMRowKey"}, {
+        {"Plugin ID", each FirstText(_, "Plugin ID"), type text},
+        {"CVE/CCI", each FirstText(_, "CVE/CCI"), type text},
+        {"Synopsis", each FirstText(_, "Synopsis"), type text},
+        {"Plugin Output", each FirstText(_, "Plugin Output"), type text},
+        {"Package/Component", each FirstText(_, "Package/Component"), type text},
+        {"Installed Version", each FirstText(_, "Installed Version"), type text},
+        {"Fixed Version", each FirstText(_, "Fixed Version"), type text},
+        {"Severity", each FirstText(_, "Severity"), type text},
+        {"RemediationSteps", each FirstText(_, "RemediationSteps"), type text},
+        {"AssignedTo", each FirstText(_, "AssignedTo"), type text},
+        {"Status", each FirstText(_, "Status"), type text},
+        {"Justification", each FirstText(_, "Justification"), type text},
+        {"Milestones and Updates", each FirstText(_, "Milestones and Updates"), type text},
+        {"Hosts", each HostJoin(_), type text},
+        {"TargetCompletion", each FirstAny(_, "TargetCompletion"), type any},
+        {"LastModified", each FirstAny(_, "LastModified"), type any},
+        {"DueDate", each FirstAny(_, "DueDate"), type any},
+        {"SLAStatus", each FirstText(_, "SLAStatus"), type text},
+        {"ActualCompletionDate", each FirstAny(_, "ActualCompletionDate"), type any},
+        {"Admin Comments/Evidence", each FirstText(_, "Admin Comments/Evidence"), type text},
+        {"EvidenceVariantKeyList", each TextJoin(_, "EvidenceVariantKey"), type text},
+        {"SourceRowCount", each Table.RowCount(_), Int64.Type}
+    }),
+
+    Indexed = Table.AddIndexColumn(Grouped, "POAM Index", 1, 1, Int64.Type),
+    AddID = Table.AddColumn(Indexed, "POAM ID", each "APP" & Text.PadStart(Text.From([POAM Index]), 5, "0"), type text),
+
+    Output = Table.SelectColumns(AddID, {
+        "POAM ID", "Plugin ID", "CVE/CCI", "Synopsis", "Plugin Output", "Package/Component", 
+        "Installed Version", "Fixed Version", "Severity", "RemediationSteps", "AssignedTo", 
+        "Status", "Justification", "Milestones and Updates", "Hosts", "TargetCompletion", 
+        "LastModified", "DueDate", "SLAStatus", "ActualCompletionDate", "Admin Comments/Evidence", 
+        "FindingKey", "POAMRowKey", "EvidenceVariantKeyList", "SourceRowCount"
+    }, MissingField.UseNull)
+in
+    Output
+5. Sub-Ledger Layer: qry_ComplianceBaseline
+Code snippet
+let
+    Source = qry_SourcePivot,
+
+    Filtered = Table.SelectRows(Source, each 
+        fxSafeText([SourceFamily]) = "Compliance" and 
+        (
+            fxSafeText([Severity]) = "Low" or 
+            fxSafeText([Status]) = "Closed" or 
+            fxSafeText([Justification]) = "PASSED"
+        )
+    ),
+
+    TextJoin = (tbl as table, col as text) as text =>
+        if Table.HasColumns(tbl, {col}) then 
+            Text.Combine(List.Distinct(List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""})), "; ")
+        else "",
+
+    FirstText = (tbl as table, col as text) as text =>
+        let vals = if Table.HasColumns(tbl, {col}) then List.RemoveItems(List.Transform(Table.Column(tbl, col), each fxSafeText(_)), {""}) else {}
+        in if List.Count(vals) > 0 then vals{0} else "",
+
+    HostJoin = (tbl as table) as text =>
+        Text.Combine(List.Distinct(List.RemoveItems(Table.Column(tbl, "HostText"), {""})), "; "),
+
+    Grouped = Table.Group(Filtered, {"FindingKey", "POAMRowKey"}, {
+        {"Plugin ID", each FirstText(_, "Plugin ID"), type text},
+        {"CVE/CCI", each FirstText(_, "CVE/CCI"), type text},
+        {"Synopsis", each FirstText(_, "Synopsis"), type text},
+        {"Plugin Output", each FirstText(_, "Plugin Output"), type text},
+        {"Severity", each FirstText(_, "Severity"), type text},
+        {"CAT", each FirstText(_, "CAT"), type text},
+        {"Status", each "Closed", type text},
+        {"Justification", each "PASSED", type text},
+        {"Hosts", each HostJoin(_), type text},
+        {"Admin Comments/Evidence", each FirstText(_, "Admin Comments/Evidence"), type text},
+        {"EvidenceVariantKeyList", each TextJoin(_, "EvidenceVariantKey"), type text},
+        {"SourceRowCount", each Table.RowCount(_), Int64.Type}
+    })
+in
+    Grouped
+6. Export Preview Consolidation: qry_eMASSExportPreview
+This query safely aggregates data across the system. It types columns before appending them to ensure zero-row tables do not crash the preview sheet.
+
+Code snippet
+let
+    VulnSource = qry_VulnerabilityPOAM,
+    CompSource = qry_CompliancePOAM,
+    AppSource = qry_ApplicationPOAM,
+
+    // Uniform target schema to prevent type inference collapse
+    TargetColumns = {"POAM ID", "Plugin ID", "CVE/CCI", "Synopsis", "Severity", "Status", "Justification", "Hosts"},
+    TypedSchema = List.Transform(TargetColumns, each {_, type text}),
+
+    // Safely extract and type-coerce each data ledger branch
+    PrepVuln = Table.SelectColumns(VulnSource, TargetColumns, MissingField.UseNull),
+    TypedVuln = Table.TransformColumnTypes(PrepVuln, TypedSchema),
+    AddVulnType = Table.AddColumn(TypedVuln, "SourceSheet", each "Vulnerability POAM", type text),
+
+    PrepComp = Table.SelectColumns(CompSource, TargetColumns, MissingField.UseNull),
+    TypedComp = Table.TransformColumnTypes(PrepComp, TypedSchema),
+    AddCompType = Table.AddColumn(TypedComp, "SourceSheet", each "Compliance POAM", type text),
+
+    PrepApp = Table.SelectColumns(AppSource, TargetColumns, MissingField.UseNull),
+    TypedApp = Table.TransformColumnTypes(PrepApp, TypedSchema),
+    AddAppType = Table.AddColumn(TypedApp, "SourceSheet", each "Application POAM", type text),
+
+    Combined = Table.Combine({AddVulnType, AddCompType, AddAppType}),
+
+    Renamed = Table.RenameColumns(Combined, {
+        {"POAM ID", "System Vulnerability ID"},
+        {"CVE/CCI", "CCI Reference"},
+        {"Synopsis", "Vulnerability Title"},
+        {"Severity", "Raw Severity"},
+        {"Status", "Implementation Status"},
+        {"Justification", "Mitigation / Remediation Statement"},
+        {"Hosts", "Affected Assets Instance List"}
+    }, MissingField.Ignore),
+
+    Reordered = Table.SelectColumns(Renamed, {
+        "System Vulnerability ID", "Plugin ID", "CCI Reference", "Vulnerability Title", 
+        "Raw Severity", "Implementation Status", "Mitigation / Remediation Statement", 
+        "Affected Assets Instance List", "SourceSheet"
+    }, MissingField.UseNull)
+in
+    Reordered
+Part 3: Foundational Support Framework
+To ensure calculation parity across your workstation environments, create each component below as a dedicated connection-only query blank function inside Excel.
+
+Function: fxSafeText
+Code snippet
+(val as any) as text =>
+    let Result = if val = null then "" else Text.Trim(Text.From(val))
+    in Result
+Function: fxNormalizeCAT
+Code snippet
+(catValue as any) as text =>
+    let
+        Txt = Text.Upper(fxSafeText(catValue)),
+        Normalized = if Text.Contains(Txt, "I") or Text.Contains(Txt, "1") then
+            if Text.Contains(Txt, "II") or Text.Contains(Txt, "2") then
+                if Text.Contains(Txt, "III") or Text.Contains(Txt, "3") then "CAT III" else "CAT II"
+            else "CAT I"
+        else "CAT II"
+    in
+        Normalized
+Function: fxSeverityWeight
+Code snippet
+(severity as text) as number =>
+    let
+        Sev = Text.Lower(Text.Trim(severity)),
+        Weight = if Sev = "critical" then 5
+            else if Sev = "high" then 4
+            else if Sev = "medium" then 3
+            else if Sev = "low" then 2
+            else 1
+    in
+        Weight
+Part 4: High-Value Structural Improvements
+Eliminate Direct Folder Bindings: Update RawSource to extract pathing metrics dynamically from a single named structural reference cell on your dashboard rather than a hardcoded string inside Power Query. This ensures portability across different user profiles.
+
+Enforce Key Uniqueness Contracts: When configuring your data pipelines, map custom analysts' state metrics exclusively to the synthetic POAMRowKey value. This field maintains tracking continuity when the engine scales up or shifts between network enclaves.

@@ -1,0 +1,17 @@
+{
+  "package": "ACAS_POAM_TRUEBUILD_v16_2_FULL_VALIDATED_PACKAGE",
+  "created": "2026-06-05T12:06:21",
+  "core_workbook": "ACAS_POAM_Master_v16_2_TRUEBUILD.xlsx",
+  "validated_sample_output": "ExpectedOutput/POAM_Aggregated_RUN-V16-2-TRUEBUILD.xlsx",
+  "pathways_workbook": "ACAS_POAM_Implementation_Pathways_v16_2.xlsx",
+  "standalone_excel_workbook": "ACAS_POAM_Standalone_Excel_v1_TRUEBUILD.xlsx",
+  "mquery_level": "Level 1 preconfiguration; true Level 2 requires Excel Desktop authoring.",
+  "validation": [
+    "Executive Summary contains 8 chart objects",
+    "Executive Summary source ranges populated and non-overlapping",
+    "Formula error marker scan matched 0 cells",
+    "Full operational tab set included",
+    "Power Query .pq files included",
+    "Synthetic TestData included"
+  ]
+}
