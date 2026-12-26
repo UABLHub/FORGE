@@ -1,0 +1,78 @@
+bash -lc python - <<'PY'
+from pathlib import Path
+import re, hashlib, py_compile, importlib.util, sys, json
+src=Path('/mnt/data/forge_lite_v25_rc87.py')
+out=Path('/mnt/data/forge_lite_v25_rc88.py')
+text=src.read_text(encoding='utf-8')
+# Version identity
+text=text.replace("VERSION = 'V25.0 LITE RC87'", "VERSION = 'V25.0 LITE RC88'")
+text=text.replace("DISPLAY_VERSION = 'V25.0 RC87'", "DISPLAY_VERSION = 'V25.0 RC88'")
+# Replace BUILD_NAME robustly
+text=re.sub(r"BUILD_NAME = 'FORGE Lite V25\.0 RC87[^\n]*'",
+            "BUILD_NAME = 'FORGE Lite V25.0 RC88 - production Compliance POAM load isolation: removes all Manual State reads/joins from the refresh-critical Compliance POAM M path while preserving existing Normalized Source STIG Severity/CAT reconciliation, representative-record grouping, all operator columns, bindings, and the separate Manual State/VBA standby component'",
+            text, count=1)
+# Final authoritative compliance query occurrence
+start=text.rfind("    q['qry_CompliancePOAM'] =")
+if start<0: raise SystemExit('final comp query not found')
+end=text.find("    q['qry_ApplicationPOAM'] =", start)
+if end<0: raise SystemExit('next query not found')
+new_block=r'''    q['qry_CompliancePOAM'] = r''' + "'''" + r'''let
+    Src = Excel.CurrentWorkbook(){[Name="tblNormalizedSource"]}[Content],
+    Filtered0 = Table.SelectRows(Src, each fxSafeText(fxRecordFieldOrDefault(_,"ExpectedRoute",""))="Compliance POAM" and fxSafeText(fxRecordFieldOrDefault(_,"Status",""))<>"Closed"),
+    Filtered = Table.SelectColumns(Filtered0,{"FindingKey","POAMRowKey","Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","RemediationSteps","AssignedTo","Status","Justification","Milestones and Updates","Host (IP)","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","Admin Comments/Evidence","EvidenceVariantKey"},MissingField.UseNull),
+    Grouped0 = Table.Group(Filtered,{"FindingKey","POAMRowKey"},{{"_First", each Table.FirstN(_,1){0}, type record},{"Host (IP)", each fxHostIPJoin(_), type text},{"EvidenceVariantKeyList", each fxTextJoin(_,"EvidenceVariantKey"), type text},{"SourceRowCount", each Table.RowCount(_), Int64.Type}}),
+    G1 = Table.AddColumn(Grouped0, "Plugin ID", each fxSafeText(fxRecordFieldOrDefault([_First],"Plugin ID",""))),
+    G2 = Table.AddColumn(G1, "Control Reference", each fxSafeText(fxRecordFieldOrDefault([_First],"Control Reference",""))),
+    G3 = Table.AddColumn(G2, "Compliance Title", each fxSafeText(fxRecordFieldOrDefault([_First],"Compliance Title",""))),
+    G4 = Table.AddColumn(G3, "Plugin Output", each fxSafeText(fxRecordFieldOrDefault([_First],"Plugin Output",""))),
+    G5 = Table.AddColumn(G4, "Severity", each fxSafeText(fxRecordFieldOrDefault([_First],"Severity",""))),
+    G6 = Table.AddColumn(G5, "CAT", each fxSafeText(fxRecordFieldOrDefault([_First],"CAT",""))),
+    G7 = Table.AddColumn(G6, "CAT Source Field", each fxSafeText(fxRecordFieldOrDefault([_First],"CAT Source Field",""))),
+    G8 = Table.AddColumn(G7, "CAT Source Value", each fxSafeText(fxRecordFieldOrDefault([_First],"CAT Source Value",""))),
+    G9 = Table.AddColumn(G8, "RemediationSteps", each fxSafeText(fxRecordFieldOrDefault([_First],"RemediationSteps",""))),
+    G10 = Table.AddColumn(G9, "AssignedTo", each fxSafeText(fxRecordFieldOrDefault([_First],"AssignedTo",""))),
+    G11 = Table.AddColumn(G10, "Status", each fxSafeText(fxRecordFieldOrDefault([_First],"Status",""))),
+    G12 = Table.AddColumn(G11, "Justification", each fxSafeText(fxRecordFieldOrDefault([_First],"Justification",""))),
+    G13 = Table.AddColumn(G12, "Milestones and Updates", each fxSafeText(fxRecordFieldOrDefault([_First],"Milestones and Updates",""))),
+    G14 = Table.AddColumn(G13, "TargetCompletion", each fxRecordFieldOrDefault([_First],"TargetCompletion",null)),
+    G15 = Table.AddColumn(G14, "LastModified", each fxRecordFieldOrDefault([_First],"LastModified",null)),
+    G16 = Table.AddColumn(G15, "DueDate", each fxRecordFieldOrDefault([_First],"DueDate",null)),
+    G17 = Table.AddColumn(G16, "SLAStatus", each fxSafeText(fxRecordFieldOrDefault([_First],"SLAStatus",""))),
+    G18 = Table.AddColumn(G17, "ActualCompletionDate", each fxRecordFieldOrDefault([_First],"ActualCompletionDate",null)),
+    Grouped = Table.AddColumn(G18, "Admin Comments/Evidence", each fxSafeText(fxRecordFieldOrDefault([_First],"Admin Comments/Evidence",""))),
+    Indexed = Table.AddIndexColumn(Grouped,"POAM Index",1,1,Int64.Type),
+    AddID = Table.AddColumn(Indexed,"POAM ID",each "COMP" & Text.PadStart(Text.From([POAM Index]),5,"0"),type text),
+    Output = Table.SelectColumns(AddID,{"POAM ID","Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","RemediationSteps","AssignedTo","Status","Justification","Milestones and Updates","Host (IP)","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","Admin Comments/Evidence","FindingKey","POAMRowKey","EvidenceVariantKeyList","SourceRowCount"},MissingField.UseNull)
+in Output'''"'''" + "\n"
+text=text[:start]+new_block+text[end:]
+# Update RC87-specific gates if present.
+text=text.replace(
+    'checks["compliance_poam_no_manual_query_dependency"] = "qry_ManualState" not in comp_q and \'Name="tblManualState"\' in comp_q',
+    'checks["compliance_poam_no_manual_state_dependency"] = "qry_ManualState" not in comp_q and \'tblManualState\' not in comp_q and "ManualState" not in comp_q'
+)
+# Add explicit direct-source and representative-group gates near existing comp gates.
+needle='checks["compliance_poam_no_manual_state_dependency"] = "qry_ManualState" not in comp_q and \'tblManualState\' not in comp_q and "ManualState" not in comp_q\n'
+if needle in text:
+    text=text.replace(needle, needle +
+        '    checks["compliance_poam_direct_normalized_table"] = \'Excel.CurrentWorkbook(){[Name="tblNormalizedSource"]}[Content]\' in comp_q\n'
+        '    checks["compliance_poam_representative_grouping"] = \'Table.FirstN(_,1){0}\' in comp_q and \'fxHostIPJoin(_)\' in comp_q and \'fxTextJoin(_,"EvidenceVariantKey")\' in comp_q\n'
+        '    checks["compliance_poam_no_baseline_dependency"] = "qry_ComplianceBaseline" not in comp_q and "qry_BaselineSeed" not in comp_q and "tblBaselineSeed" not in comp_q\n',1)
+else:
+    print('warning: gate needle not found')
+out.write_text(text, encoding='utf-8')
+py_compile.compile(str(out), doraise=True)
+# import and run clean gate + inspect final query
+spec=importlib.util.spec_from_file_location('rc88', out)
+mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+res=mod._clean_build_integrity_gate()
+q=mod.build_pq_queries(Path('/mnt/data/FORGE_PROD_MIRROR_VUL_COMP_ONLY/Run01_PROD_MIRROR'), Path('/mnt/data/DEV_RC76_Compliance_Baseline(1).xlsx'))
+comp=q['qry_CompliancePOAM']
+print('VERSION',mod.VERSION)
+print('gate type', type(res).__name__)
+print('gate', json.dumps(res, indent=2)[:5000])
+print('comp chars',len(comp))
+print('manual refs', [s for s in ('qry_ManualState','tblManualState','ManualState') if s in comp])
+print('baseline refs', [s for s in ('qry_ComplianceBaseline','qry_BaselineSeed','tblBaselineSeed') if s in comp])
+print('direct normalized', 'tblNormalizedSource' in comp)
+print('sha256',hashlib.sha256(out.read_bytes()).hexdigest())
+PY

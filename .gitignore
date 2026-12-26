@@ -1,0 +1,5 @@
+*.xlsm
+*.xlsx
+__pycache__/
+*.pyc
+work/

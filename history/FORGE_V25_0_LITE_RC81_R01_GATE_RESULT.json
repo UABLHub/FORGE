@@ -1,0 +1,175 @@
+{
+  "version": "V25.0 LITE RC81",
+  "profile": "FORGE Lite",
+  "build": "FORGE Lite V25.0 RC81 - RC80 CONFIRMED the SourcePivot re-evaluation fix worked: full PQ refresh chain completed (previously always stalled at NormalizedSource). New bottleneck found via checkpoint log: expensive per-value color painting was running on hidden support sheets (Source Pivot: 54 cols x 10,923 rows, never seen by an operator) -- 75s to paint one column, hung on the next. Restricted value-based painting and dropdown validation to only the 4 truly operator-visible sheets; hidden sheets still get column widths/alignment/trace-hiding, just not per-value painting",
+  "generated": "2026-08-19T22:15:58",
+  "artifact_mode": "NATIVE_PQ_XLSM",
+  "power_query_live": true,
+  "operator_refresh_allowed": true,
+  "executed_script": "C:\\ACAS\\Tool\\forge_lite_v25_rc81.py",
+  "executed_script_sha256": "d8cd550ad88b8550ead7958b6fdaa4c49597b153c8f5dbe13c0f68693f666d07",
+  "static_xlsx": "C:\\Users\\kolaw\\AppData\\Local\\Temp\\FORGE_LITE_V25_STAGE\\R01_20260819-220754_12400\\FORGE_V25_0_LITE_RC81_R01_STAGE.xlsx",
+  "final_workbook": "C:\\ACAS\\Reports\\FORGE_V25_0_LITE_RC81_R01.xlsm",
+  "metrics": {
+    "source_rows": 10923,
+    "vulnerability_poam": 560,
+    "compliance_poam": 123,
+    "application_poam": 0,
+    "compliance_baseline": 97,
+    "compliance_baseline_note": "This count is current-pass only, computed before COM refresh runs the seed-merge query. The delivered .xlsm Compliance Baseline sheet will show more rows once refreshed, since it also carries forward prior-run seed data (see compliance_baseline_seed_merge_estimate).",
+    "compliance_baseline_seed_merge_estimate": 97,
+    "baseline_seed_rows": 0,
+    "baseline_book": "C:\\ACAS\\Reports\\DEV_RC76_Compliance_Baseline.xlsx",
+    "needs_classification": 0,
+    "route_exceptions": 0,
+    "informational_only": 0,
+    "profile": "FORGE Lite",
+    "pq_query_count": 42,
+    "visible_sheets": [
+      "Executive Summary",
+      "Vulnerability POAM",
+      "Compliance POAM",
+      "Application POAM",
+      "Compliance Baseline"
+    ],
+    "hidden_support_sheets": [
+      "Executive Summary Source",
+      "Source Pivot",
+      "Needs Classification",
+      "Route Reconciliation",
+      "Baseline Seed",
+      "Vulnerability Repository",
+      "Manual State",
+      "Lite Config",
+      "Raw Source",
+      "Normalized Source",
+      "Color Matrix",
+      "Dropdown Selections"
+    ],
+    "clean_build_integrity": {
+      "version": "V25.0 LITE RC81",
+      "profile": "FORGE Lite",
+      "visible_sheet_count": 5,
+      "visible_sheets": [
+        "Executive Summary",
+        "Vulnerability POAM",
+        "Compliance POAM",
+        "Application POAM",
+        "Compliance Baseline"
+      ],
+      "pq_query_count": 42,
+      "required_queries_present": true,
+      "vba_thisworkbook_present": true,
+      "vba_color_event_target_present": true,
+      "vba_refresh_present": true,
+      "vba_clear_present": true,
+      "vba_sanitize_present": true,
+      "vba_baseline_seed_header_map_present": true,
+      "vba_setup_loadto_explicitly_disabled": true,
+      "vulnerability_poam_schema_contract": true,
+      "rawsource_firewall_safe": true,
+      "single_pass_refresh": true,
+      "com_checkpoint_logging": true,
+      "compliance_baseline_carryforward": "seed_merge_active",
+      "executive_summary_route_exceptions_kpi": "OMITTED_TEMPORARY_sourced_from_SourcePivot_only",
+      "executive_summary_live_pq": "STATIC_ONLY_TEMPORARY_refresh_hangs_indefinitely_root_cause_unresolved"
+    },
+    "state_commit": "PASS_AFTER_NATIVE_CERTIFICATION",
+    "state_commit_rows": {
+      "compliance_baseline": 97,
+      "manual_state": 0
+    }
+  },
+  "excel_com_full_mode": {
+    "attempted": true,
+    "success": true,
+    "status": "PASS",
+    "reason": "",
+    "last_checkpoint": {
+      "stage": "NATIVE_PACKAGE_PASS",
+      "timestamp": "2026-08-19T22:15:52",
+      "xlsm": "C:\\Users\\kolaw\\AppData\\Local\\Temp\\FORGE_LITE_V25_STAGE\\R01_20260819-220754_12400\\FORGE_V25_0_LITE_RC81_R01_STAGE.xlsm"
+    },
+    "xlsm": "C:\\ACAS\\Reports\\FORGE_V25_0_LITE_RC81_R01.xlsm",
+    "queries": 42,
+    "workbook_query_count": 42,
+    "workbook_connections": 9,
+    "loaded_query_tables": 9,
+    "vbaProject.bin": true,
+    "connections.xml": true,
+    "mashup_connections": true,
+    "pq_customXml_defs": false,
+    "pq_verified_by_com": true,
+    "native_pq_package_gate": {
+      "status": "PASS",
+      "convention": "customXml_embedded_datamashup (customXml/item1.xml)",
+      "errors": [],
+      "bindings": [
+        {
+          "query": "qry_RawSource",
+          "sheet": "Raw Source",
+          "table": "tblRawSource",
+          "valid": true,
+          "connection_id": "1"
+        },
+        {
+          "query": "qry_NormalizedSource",
+          "sheet": "Normalized Source",
+          "table": "tblNormalizedSource",
+          "valid": true,
+          "connection_id": "2"
+        },
+        {
+          "query": "qry_SourcePivot",
+          "sheet": "Source Pivot",
+          "table": "tblSourcePivot",
+          "valid": true,
+          "connection_id": "3"
+        },
+        {
+          "query": "qry_NeedsClassification",
+          "sheet": "Needs Classification",
+          "table": "tblNeedsClassification",
+          "valid": true,
+          "connection_id": "4"
+        },
+        {
+          "query": "qry_VulnerabilityPOAM",
+          "sheet": "Vulnerability POAM",
+          "table": "tblVulnerabilityPOAM",
+          "valid": true,
+          "connection_id": "5"
+        },
+        {
+          "query": "qry_CompliancePOAM",
+          "sheet": "Compliance POAM",
+          "table": "tblCompliancePOAM",
+          "valid": true,
+          "connection_id": "6"
+        },
+        {
+          "query": "qry_ApplicationPOAM",
+          "sheet": "Application POAM",
+          "table": "tblApplicationPOAM",
+          "valid": true,
+          "connection_id": "7"
+        },
+        {
+          "query": "qry_ComplianceBaseline",
+          "sheet": "Compliance Baseline",
+          "table": "tblComplianceBaseline",
+          "valid": true,
+          "connection_id": "8"
+        },
+        {
+          "query": "qry_RouteReconciliation",
+          "sheet": "Route Reconciliation",
+          "table": "tblRouteReconciliation",
+          "valid": true,
+          "connection_id": "9"
+        }
+      ]
+    },
+    "copied_from_temp_xlsm": "C:\\Users\\kolaw\\AppData\\Local\\Temp\\FORGE_LITE_V25_STAGE\\R01_20260819-220754_12400\\FORGE_V25_0_LITE_RC81_R01_STAGE.xlsm"
+  }
+}

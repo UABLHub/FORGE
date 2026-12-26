@@ -1,0 +1,55 @@
+bash -lc python - <<'PY'
+from pathlib import Path
+src=Path('/mnt/data/forge_lite_v25_rc89.py')
+out=Path('/mnt/data/forge_lite_v25_rc90.py')
+s=src.read_text(encoding='utf-8')
+verpos=s.find("VERSION = 'V25.0 LITE RC89'")
+start=s.rfind("    q['qry_CompliancePOAM'] = r'''let\n",0,verpos)
+end=s.index("    q['qry_ApplicationPOAM']", start)
+print('range',start,end)
+new="""    q['qry_CompliancePOAM'] = r'''let
+    Src = Excel.CurrentWorkbook(){[Name="tblNormalizedSource"]}[Content],
+    Filtered0 = Table.SelectRows(Src, each fxSafeText(fxRecordFieldOrDefault(_,"ExpectedRoute",""))="Compliance POAM" and fxSafeText(fxRecordFieldOrDefault(_,"Status",""))<>"Closed"),
+    Required = Table.SelectColumns(Filtered0,{"FindingKey","POAMRowKey","Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","RemediationSteps","AssignedTo","Status","Justification","Milestones and Updates","Host (IP)","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","Admin Comments/Evidence","EvidenceVariantKey"},MissingField.UseNull),
+    Buffered = Table.Buffer(Required),
+    Sorted = Table.Sort(Buffered,{{"FindingKey",Order.Ascending},{"POAMRowKey",Order.Ascending}}),
+    Representative0 = Table.Distinct(Sorted,{"FindingKey","POAMRowKey"}),
+    Representative = Table.SelectColumns(Representative0,{"FindingKey","POAMRowKey","Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","RemediationSteps","AssignedTo","Status","Justification","Milestones and Updates","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","Admin Comments/Evidence"},MissingField.UseNull),
+    AggInput = Table.SelectColumns(Sorted,{"FindingKey","POAMRowKey","Host (IP)","EvidenceVariantKey"},MissingField.UseNull),
+    Aggregates = Table.Group(AggInput,{"FindingKey","POAMRowKey"},{{"Host (IP)", each fxHostIPJoin(_), type text},{"EvidenceVariantKeyList", each fxTextJoin(_,"EvidenceVariantKey"), type text},{"SourceRowCount", each Table.RowCount(_), Int64.Type}},GroupKind.Local),
+    Joined = Table.NestedJoin(Representative,{"FindingKey","POAMRowKey"},Aggregates,{"FindingKey","POAMRowKey"},"_Agg",JoinKind.LeftOuter),
+    Expanded = Table.ExpandTableColumn(Joined,"_Agg",{"Host (IP)","EvidenceVariantKeyList","SourceRowCount"},{"Host (IP)","EvidenceVariantKeyList","SourceRowCount"}),
+    Indexed = Table.AddIndexColumn(Expanded,"POAM Index",1,1,Int64.Type),
+    AddID = Table.AddColumn(Indexed,"POAM ID",each "COMP" & Text.PadStart(Text.From([POAM Index]),5,"0"),type text),
+    Output = Table.SelectColumns(AddID,{"POAM ID","Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","RemediationSteps","AssignedTo","Status","Justification","Milestones and Updates","Host (IP)","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","Admin Comments/Evidence","FindingKey","POAMRowKey","EvidenceVariantKeyList","SourceRowCount"},MissingField.UseNull)
+in Output'''
+"""
+s=s[:start]+new+s[end:]
+s=s.replace("VERSION = 'V25.0 LITE RC89'","VERSION = 'V25.0 LITE RC90'")
+s=s.replace("DISPLAY_VERSION = 'V25.0 RC89'","DISPLAY_VERSION = 'V25.0 RC90'")
+old="BUILD_NAME = 'FORGE Lite V25.0 RC89 - production Compliance POAM evaluator stabilization: preserves the RC88 direct/no-state/no-baseline Compliance path, then buffers only the filtered narrow compliance subset, sorts by FindingKey/POAMRowKey, and groups with GroupKind.Local to avoid repeated/lazy workbook-table enumeration on constrained PROD Excel while preserving Normalized Source STIG Severity/CAT reconciliation and the existing visible architecture'"
+newb="BUILD_NAME = 'FORGE Lite V25.0 RC90 - production Compliance POAM narrow-aggregation isolation: preserves RC89 direct/no-state/no-baseline/buffered behavior, but removes wide grouped subtables. Representative full rows are selected once with Table.Distinct while whole-group work is limited to a 4-column key/host/evidence table, then joined back. No STIG CAT/Severity or visible architecture changes.'"
+s=s.replace(old,newb)
+s=s.replace('checks["compliance_poam_buffered_filtered_subset"] = "Buffered = Table.Buffer(Filtered)" in comp_q','checks["compliance_poam_buffered_filtered_subset"] = "Buffered = Table.Buffer(Required)" in comp_q')
+s=s.replace('checks["compliance_poam_local_deterministic_grouping"] = "GroupKind.Local" in comp_q and "SortedForGroup" in comp_q','checks["compliance_poam_local_deterministic_grouping"] = "GroupKind.Local" in comp_q and "Sorted = Table.Sort" in comp_q\n    checks["compliance_poam_narrow_aggregate_only"] = "AggInput = Table.SelectColumns(Sorted,{\\\"FindingKey\\\",\\\"POAMRowKey\\\",\\\"Host (IP)\\\",\\\"EvidenceVariantKey\\\"}" in comp_q\n    checks["compliance_poam_representative_distinct"] = "Representative0 = Table.Distinct(Sorted" in comp_q and "Table.NestedJoin(Representative" in comp_q')
+out.write_text(s,encoding='utf-8')
+print(out)
+PY
+python -m py_compile /mnt/data/forge_lite_v25_rc90.py
+python - <<'PY'
+import importlib.util
+from pathlib import Path
+p='/mnt/data/forge_lite_v25_rc90.py'
+spec=importlib.util.spec_from_file_location('rc90',p); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.VERSION)
+q=m.build_pq_queries(Path(r'C:\ACAS\Run01'), None)
+c=q['qry_CompliancePOAM']
+for token in ['AggInput = Table.SelectColumns(Sorted,{"FindingKey","POAMRowKey","Host (IP)","EvidenceVariantKey"}','Representative0 = Table.Distinct(Sorted','Table.NestedJoin(Representative','GroupKind.Local','tblManualState','qry_ComplianceBaseline']:
+ print(token, token in c)
+print('query len',len(c))
+try:
+ g=m._clean_build_integrity_gate(); print('gates', {k:v for k,v in g.items() if 'compliance_poam' in k})
+except Exception as e:
+ print('GATE ERROR',e)
+PY
+sha256sum /mnt/data/forge_lite_v25_rc90.py

@@ -1,0 +1,92 @@
+{
+  "version": "V25.0 LITE RC78",
+  "profile": "FORGE Lite",
+  "build": "FORGE Lite V25.0 RC78 - fixed a real performance bottleneck found on PROD-scale data (10,923 rows, 24 aggregated source files): VulnerabilityPOAM/CompliancePOAM/ApplicationPOAM each independently rescanned every group once per aggregation column (~15-18 separate scans per group via fxFirstText/fxFirstAny). Rewrote to capture one representative row per group via Table.FirstN, then read all identity/descriptive fields from that single record -- fields needing every row (Host join, evidence keys, row count) unchanged",
+  "generated": "2026-08-19T21:08:38",
+  "artifact_mode": "FAILED_NATIVE_BUILD",
+  "power_query_live": false,
+  "operator_refresh_allowed": false,
+  "executed_script": "C:\\ACAS\\Tool\\forge_lite_v25_rc78.py",
+  "executed_script_sha256": "0ec25245877f18a702bbbccc7478ac2060b2d5e1bef08d04521c582e0f1e4003",
+  "static_xlsx": "C:\\Users\\kolaw\\AppData\\Local\\Temp\\FORGE_LITE_V25_STAGE\\R01_20260819-210233_20916\\FORGE_V25_0_LITE_RC78_R01_STAGE.xlsx",
+  "final_workbook": "C:\\Users\\kolaw\\AppData\\Local\\Temp\\FORGE_LITE_V25_STAGE\\R01_20260819-210233_20916\\FORGE_V25_0_LITE_RC78_R01_STAGE.xlsx",
+  "metrics": {
+    "source_rows": 10923,
+    "vulnerability_poam": 560,
+    "compliance_poam": 123,
+    "application_poam": 0,
+    "compliance_baseline": 97,
+    "compliance_baseline_note": "This count is current-pass only, computed before COM refresh runs the seed-merge query. The delivered .xlsm Compliance Baseline sheet will show more rows once refreshed, since it also carries forward prior-run seed data (see compliance_baseline_seed_merge_estimate).",
+    "compliance_baseline_seed_merge_estimate": 97,
+    "baseline_seed_rows": 0,
+    "baseline_book": "C:\\ACAS\\Reports\\DEV_RC76_Compliance_Baseline.xlsx",
+    "needs_classification": 0,
+    "route_exceptions": 0,
+    "informational_only": 0,
+    "profile": "FORGE Lite",
+    "pq_query_count": 42,
+    "visible_sheets": [
+      "Executive Summary",
+      "Vulnerability POAM",
+      "Compliance POAM",
+      "Application POAM",
+      "Compliance Baseline"
+    ],
+    "hidden_support_sheets": [
+      "Executive Summary Source",
+      "Source Pivot",
+      "Needs Classification",
+      "Route Reconciliation",
+      "Baseline Seed",
+      "Vulnerability Repository",
+      "Manual State",
+      "Lite Config",
+      "Raw Source",
+      "Normalized Source",
+      "Color Matrix",
+      "Dropdown Selections"
+    ],
+    "clean_build_integrity": {
+      "version": "V25.0 LITE RC78",
+      "profile": "FORGE Lite",
+      "visible_sheet_count": 5,
+      "visible_sheets": [
+        "Executive Summary",
+        "Vulnerability POAM",
+        "Compliance POAM",
+        "Application POAM",
+        "Compliance Baseline"
+      ],
+      "pq_query_count": 42,
+      "required_queries_present": true,
+      "vba_thisworkbook_present": true,
+      "vba_color_event_target_present": true,
+      "vba_refresh_present": true,
+      "vba_clear_present": true,
+      "vba_sanitize_present": true,
+      "vba_baseline_seed_header_map_present": true,
+      "vba_setup_loadto_explicitly_disabled": true,
+      "vulnerability_poam_schema_contract": true,
+      "rawsource_firewall_safe": true,
+      "single_pass_refresh": true,
+      "com_checkpoint_logging": true,
+      "compliance_baseline_carryforward": "seed_merge_active",
+      "executive_summary_route_exceptions_kpi": "OMITTED_TEMPORARY_sourced_from_SourcePivot_only",
+      "executive_summary_live_pq": "STATIC_ONLY_TEMPORARY_refresh_hangs_indefinitely_root_cause_unresolved"
+    },
+    "state_commit": "SKIPPED_NATIVE_BUILD_NOT_CERTIFIED"
+  },
+  "excel_com_full_mode": {
+    "attempted": true,
+    "success": false,
+    "status": "FAIL",
+    "reason": "Excel COM/VBE embedding timed out (inactivity (no progress for 300s)) at checkpoint SYNC_REFRESH_TABLE_BEGIN | qry_NormalizedSource. Killed new Excel PIDs: [25360]. Static stage workbook is in temp staging, not locked in Reports.",
+    "last_checkpoint": {
+      "stage": "SYNC_REFRESH_TABLE_BEGIN",
+      "timestamp": "2026-08-19T21:03:36",
+      "query": "qry_NormalizedSource"
+    },
+    "helper_stdout": "COM] {\"index\": 1, \"query\": \"qry_RawSource\", \"sheet\": \"Raw Source\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblRawSource\", \"timestamp\": \"2026-08-19T21:02:41\", \"total\": 9}\n[FORGE-COM] {\"index\": 1, \"query\": \"qry_RawSource\", \"sheet\": \"Raw Source\", \"stage\": \"BINDING_DONE\", \"table\": \"tblRawSource\", \"timestamp\": \"2026-08-19T21:02:42\", \"total\": 9}\n[FORGE-COM] {\"index\": 2, \"query\": \"qry_NormalizedSource\", \"sheet\": \"Normalized Source\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblNormalizedSource\", \"timestamp\": \"2026-08-19T21:02:42\", \"total\": 9}\n[FORGE-COM] {\"index\": 2, \"query\": \"qry_NormalizedSource\", \"sheet\": \"Normalized Source\", \"stage\": \"BINDING_DONE\", \"table\": \"tblNormalizedSource\", \"timestamp\": \"2026-08-19T21:02:43\", \"total\": 9}\n[FORGE-COM] {\"index\": 3, \"query\": \"qry_SourcePivot\", \"sheet\": \"Source Pivot\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblSourcePivot\", \"timestamp\": \"2026-08-19T21:02:43\", \"total\": 9}\n[FORGE-COM] {\"index\": 3, \"query\": \"qry_SourcePivot\", \"sheet\": \"Source Pivot\", \"stage\": \"BINDING_DONE\", \"table\": \"tblSourcePivot\", \"timestamp\": \"2026-08-19T21:02:45\", \"total\": 9}\n[FORGE-COM] {\"index\": 4, \"query\": \"qry_NeedsClassification\", \"sheet\": \"Needs Classification\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblNeedsClassification\", \"timestamp\": \"2026-08-19T21:02:45\", \"total\": 9}\n[FORGE-COM] {\"index\": 4, \"query\": \"qry_NeedsClassification\", \"sheet\": \"Needs Classification\", \"stage\": \"BINDING_DONE\", \"table\": \"tblNeedsClassification\", \"timestamp\": \"2026-08-19T21:02:45\", \"total\": 9}\n[FORGE-COM] {\"index\": 5, \"query\": \"qry_VulnerabilityPOAM\", \"sheet\": \"Vulnerability POAM\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblVulnerabilityPOAM\", \"timestamp\": \"2026-08-19T21:02:45\", \"total\": 9}\n[FORGE-COM] {\"index\": 5, \"query\": \"qry_VulnerabilityPOAM\", \"sheet\": \"Vulnerability POAM\", \"stage\": \"BINDING_DONE\", \"table\": \"tblVulnerabilityPOAM\", \"timestamp\": \"2026-08-19T21:02:47\", \"total\": 9}\n[FORGE-COM] {\"index\": 6, \"query\": \"qry_CompliancePOAM\", \"sheet\": \"Compliance POAM\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblCompliancePOAM\", \"timestamp\": \"2026-08-19T21:02:47\", \"total\": 9}\n[FORGE-COM] {\"index\": 6, \"query\": \"qry_CompliancePOAM\", \"sheet\": \"Compliance POAM\", \"stage\": \"BINDING_DONE\", \"table\": \"tblCompliancePOAM\", \"timestamp\": \"2026-08-19T21:02:48\", \"total\": 9}\n[FORGE-COM] {\"index\": 7, \"query\": \"qry_ApplicationPOAM\", \"sheet\": \"Application POAM\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblApplicationPOAM\", \"timestamp\": \"2026-08-19T21:02:48\", \"total\": 9}\n[FORGE-COM] {\"index\": 7, \"query\": \"qry_ApplicationPOAM\", \"sheet\": \"Application POAM\", \"stage\": \"BINDING_DONE\", \"table\": \"tblApplicationPOAM\", \"timestamp\": \"2026-08-19T21:03:28\", \"total\": 9}\n[FORGE-COM] {\"index\": 8, \"query\": \"qry_ComplianceBaseline\", \"sheet\": \"Compliance Baseline\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblComplianceBaseline\", \"timestamp\": \"2026-08-19T21:03:28\", \"total\": 9}\n[FORGE-COM] {\"index\": 8, \"query\": \"qry_ComplianceBaseline\", \"sheet\": \"Compliance Baseline\", \"stage\": \"BINDING_DONE\", \"table\": \"tblComplianceBaseline\", \"timestamp\": \"2026-08-19T21:03:29\", \"total\": 9}\n[FORGE-COM] {\"index\": 9, \"query\": \"qry_RouteReconciliation\", \"sheet\": \"Route Reconciliation\", \"stage\": \"BINDING_BEGIN\", \"table\": \"tblRouteReconciliation\", \"timestamp\": \"2026-08-19T21:03:29\", \"total\": 9}\n[FORGE-COM] {\"index\": 9, \"query\": \"qry_RouteReconciliation\", \"sheet\": \"Route Reconciliation\", \"stage\": \"BINDING_DONE\", \"table\": \"tblRouteReconciliation\", \"timestamp\": \"2026-08-19T21:03:31\", \"total\": 9}\n[FORGE-COM] {\"added_connections\": 9, \"added_tables\": 9, \"stage\": \"LOAD_BINDINGS_DONE\", \"timestamp\": \"2026-08-19T21:03:31\"}\n[FORGE-COM] {\"stage\": \"SYNC_REFRESH_BEGIN\", \"timestamp\": \"2026-08-19T21:03:31\"}\n[FORGE-COM] {\"query\": \"qry_RawSource\", \"stage\": \"SYNC_REFRESH_TABLE_BEGIN\", \"timestamp\": \"2026-08-19T21:03:31\"}\n[FORGE-COM] {\"attempts\": 1, \"query\": \"qry_RawSource\", \"stage\": \"SYNC_REFRESH_TABLE_DONE\", \"timestamp\": \"2026-08-19T21:03:34\"}\n[FORGE-COM] {\"query\": \"qry_NormalizedSource\", \"stage\": \"SYNC_REFRESH_TABLE_BEGIN\", \"timestamp\": \"2026-08-19T21:03:36\"}\n",
+    "helper_stderr": ""
+  }
+}

@@ -1,0 +1,8 @@
+python -c from pathlib import Path
+p=Path('/mnt/data/forge_lite_v25_rc90.py')
+s=p.read_text()
+s=s.replace("checks[\"compliance_poam_representative_grouping\"] = 'Table.FirstN(_,1){0}' in comp_q and 'fxHostIPJoin(_)' in comp_q and 'fxTextJoin(_,\"EvidenceVariantKey\")' in comp_q","checks[\"compliance_poam_representative_grouping\"] = 'Representative0 = Table.Distinct(Sorted' in comp_q and 'fxHostIPJoin(_)' in comp_q and 'fxTextJoin(_,\"EvidenceVariantKey\")' in comp_q")
+s=s.replace('checks["compliance_poam_narrow_before_group"] = "Filtered = Table.SelectColumns(Filtered0" in comp_q and "Grouped0 = Table.Group(SortedForGroup" in comp_q','checks["compliance_poam_narrow_before_group"] = "Required = Table.SelectColumns(Filtered0" in comp_q and "AggInput = Table.SelectColumns(Sorted" in comp_q')
+s=s.replace('checks["compliance_poam_local_deterministic_grouping"] = "SortedForGroup = Table.Sort(Buffered" in comp_q and "GroupKind.Local" in comp_q','checks["compliance_poam_local_deterministic_grouping"] = "Sorted = Table.Sort(Buffered" in comp_q and "GroupKind.Local" in comp_q\n    checks["compliance_poam_narrow_aggregate_only"] = "AggInput = Table.SelectColumns(Sorted,{\\\"FindingKey\\\",\\\"POAMRowKey\\\",\\\"Host (IP)\\\",\\\"EvidenceVariantKey\\\"}" in comp_q\n    checks["compliance_poam_representative_distinct"] = "Representative0 = Table.Distinct(Sorted" in comp_q and "Table.NestedJoin(Representative" in comp_q')
+p.write_text(s)
+print('patched')

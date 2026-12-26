@@ -1,0 +1,53 @@
+bash -lc python - <<'PY'
+from pathlib import Path
+src=Path('/mnt/data/forge_lite_v25_rc88.py')
+dst=Path('/mnt/data/forge_lite_v25_rc89.py')
+txt=src.read_text(encoding='utf-8')
+# Version / build labels.
+txt=txt.replace("VERSION = 'V25.0 LITE RC88'", "VERSION = 'V25.0 LITE RC89'", 1)
+txt=txt.replace("BUILD_NAME = 'FORGE Lite V25.0 RC88 - production Compliance POAM load isolation: removes all Manual State reads/joins from the refresh-critical Compliance POAM M path while preserving existing Normalized Source STIG Severity/CAT reconciliation, representative-record grouping, all operator columns, bindings, and the separate Manual State/VBA standby component'",
+                "BUILD_NAME = 'FORGE Lite V25.0 RC89 - production Compliance POAM evaluator stabilization: preserves the RC88 direct/no-state/no-baseline Compliance path, then buffers only the filtered narrow compliance subset, sorts by FindingKey/POAMRowKey, and groups with GroupKind.Local to avoid repeated/lazy workbook-table enumeration on constrained PROD Excel while preserving Normalized Source STIG Severity/CAT reconciliation and the existing visible architecture'",1)
+txt=txt.replace("DISPLAY_VERSION = 'V25.0 RC86'", "DISPLAY_VERSION = 'V25.0 RC89'", 1)
+
+old='''    Filtered = Table.SelectColumns(Filtered0,{"FindingKey","POAMRowKey","Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","RemediationSteps","AssignedTo","Status","Justification","Milestones and Updates","Host (IP)","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","Admin Comments/Evidence","EvidenceVariantKey"},MissingField.UseNull),
+    Grouped0 = Table.Group(Filtered,{"FindingKey","POAMRowKey"},{{"_First", each Table.FirstN(_,1){0}, type record},{"Host (IP)", each fxHostIPJoin(_), type text},{"EvidenceVariantKeyList", each fxTextJoin(_,"EvidenceVariantKey"), type text},{"SourceRowCount", each Table.RowCount(_), Int64.Type}}),'''
+new='''    Filtered = Table.SelectColumns(Filtered0,{"FindingKey","POAMRowKey","Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","RemediationSteps","AssignedTo","Status","Justification","Milestones and Updates","Host (IP)","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","Admin Comments/Evidence","EvidenceVariantKey"},MissingField.UseNull),
+    Buffered = Table.Buffer(Filtered),
+    SortedForGroup = Table.Sort(Buffered,{{"FindingKey",Order.Ascending},{"POAMRowKey",Order.Ascending}}),
+    Grouped0 = Table.Group(SortedForGroup,{"FindingKey","POAMRowKey"},{{"_First", each Table.FirstN(_,1){0}, type record},{"Host (IP)", each fxHostIPJoin(_), type text},{"EvidenceVariantKeyList", each fxTextJoin(_,"EvidenceVariantKey"), type text},{"SourceRowCount", each Table.RowCount(_), Int64.Type}},GroupKind.Local),'''
+# Only replace in the final RC88 direct query; old string should occur once after that override.
+count=txt.count(old)
+print('target occurrences',count)
+if count != 1:
+    raise SystemExit(f'Expected exactly 1 final query target, found {count}')
+txt=txt.replace(old,new,1)
+
+# Add integrity checks alongside existing compliance checks.
+needle='''    checks["compliance_poam_narrow_before_group"] = "Filtered = Table.SelectColumns(Filtered0" in comp_q and "Grouped0 = Table.Group(Filtered" in comp_q
+'''
+replacement='''    checks["compliance_poam_narrow_before_group"] = "Filtered = Table.SelectColumns(Filtered0" in comp_q and "Grouped0 = Table.Group(SortedForGroup" in comp_q
+    checks["compliance_poam_buffered_filtered_subset"] = "Buffered = Table.Buffer(Filtered)" in comp_q
+    checks["compliance_poam_local_deterministic_grouping"] = "SortedForGroup = Table.Sort(Buffered" in comp_q and "GroupKind.Local" in comp_q
+'''
+if needle not in txt:
+    raise SystemExit('Integrity gate needle not found')
+txt=txt.replace(needle,replacement,1)
+
+dst.write_text(txt,encoding='utf-8')
+print(dst, dst.stat().st_size)
+PY
+python -m py_compile /mnt/data/forge_lite_v25_rc89.py
+python - <<'PY'
+import importlib.util, json
+p='/mnt/data/forge_lite_v25_rc89.py'
+spec=importlib.util.spec_from_file_location('rc89',p)
+m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print('VERSION',m.VERSION)
+checks=m._clean_build_integrity_gate()
+print(json.dumps(checks,indent=2))
+q=m.build_pq_queries(__import__('pathlib').Path(r'C:\\ACAS\\Run01'), __import__('pathlib').Path(r'C:\\ACAS\\Reports\\DEV_RC76_Compliance_Baseline.xlsx'))['qry_CompliancePOAM']
+for token in ['Table.Buffer(Filtered)','GroupKind.Local','qry_ManualState','tblManualState','qry_ComplianceBaseline']:
+    print(token, token in q)
+print(q[:2200])
+PY
+sha256sum /mnt/data/forge_lite_v25_rc89.py
