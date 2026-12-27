@@ -442,3 +442,12 @@ def test_seeded_baseline_prefers_current_raw_cross_reference():
     assert 'CrossReferenceEvidence = (t as table)' in q
     assert '{"Cross Reference", each CrossReferenceEvidence(_), type text}' in q
     assert '{"CAT Source Value", each BestCATValue(_), type text}' in q
+
+
+def test_sc_compliance_unknown_cat_has_no_due_date(tmp_path):
+    row = sc_comp("1000127", "RHEL-09-211050 - no CAT anywhere", "High", "FAILED", "x", "hostA", "10.1.0.1",
+                  xref="STIG-ID|RHEL-09-211050")
+    s = run_sc_build(tmp_path, [row])
+    r = s["Compliance POAM"][0]
+    assert r["CAT"] in ("Unknown", "", None)
+    assert r["DueDate"] in ("", None)

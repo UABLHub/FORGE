@@ -2778,8 +2778,7 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
         elif row['SourceFamily'] == 'Application':
             row['ExpectedRoute'] = 'Application POAM'
         due = due_date(row.get('First Observed'), sev, row['SourceFamily'], row.get('CAT', ''))
-        if due:
-            row['DueDate'] = due.isoformat()
+        row['DueDate'] = due.isoformat() if due else ''
         row['SLAStatus'] = sla_status(row.get('DueDate'), row.get('Status', ''))
         if row['SourceFamily'] == 'Vulnerability':
             reference = cve or row.get('Plugin ID', '')
@@ -3027,10 +3026,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A13'
+VERSION = 'V25.1 LITE A14'
 BUILD_NAME = 'FORGE Lite V25.1 A12 - Track A on rc87: scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A13'
+DISPLAY_VERSION = 'V25.1 A14'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
