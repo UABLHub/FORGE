@@ -3,7 +3,9 @@
 Run on the Dev Windows machine (Python + pywin32 + desktop Excel), against a workbook the
 generator just built natively:
 
-    py tools\\dev_workflow_gate.py --workbook C:\\ACAS\\Reports\\FORGE_V25_1_LITE_A7_R01.xlsm
+    py tools\\dev_workflow_gate.py --workbook C:\\ACAS\\Reports\\FORGE_V25_1_LITE_A13_R01_PROD.xlsx
+
+Test the *_PROD.xlsx: it is the macro-free file meant for prod. The .xlsm stays on Dev.
 
 It works on a COPY of the workbook and never touches the original. By default the copy runs the
 way prod does: macros disabled, and Power Query privacy levels enforced (FastCombine off). Pass
@@ -62,7 +64,9 @@ EXPECTED_FROM_METRICS = {
 def find_expected(src: Path, explicit: str):
     path = Path(explicit).resolve() if explicit else None
     if path is None:
-        cands = sorted(src.parent.glob(src.stem.split("_STATIC")[0] + "*GATE_RESULT.json")) or sorted(src.parent.glob("*GATE_RESULT.json"))
+        base = src.stem.split("_STATIC")[0]
+        base = base[:-5] if base.endswith("_PROD") else base
+        cands = sorted(src.parent.glob(base + "*GATE_RESULT.json")) or sorted(src.parent.glob("*GATE_RESULT.json"))
         path = cands[-1] if cands else None
     if path is None or not path.exists():
         return None, None

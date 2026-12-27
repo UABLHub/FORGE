@@ -300,7 +300,7 @@ def test_blocked_native_build_cannot_certify_or_overwrite_baseline(tmp_path, mon
     baseline.write_bytes(b"prior state sentinel")
     xlsx = tmp_path / "stage.xlsx"
     monkeypatch.setattr(g, "build_static_workbook", lambda args: (xlsx, {"baseline_book": str(baseline)}))
-    monkeypatch.setattr(g, "excel_com_embed", lambda *a: {"success": True, "xlsm": str(xlsx)})
+    monkeypatch.setattr(g, "excel_com_embed", lambda *a: {"success": True, "xlsm": str(xlsx), "release_package": {"ok": True}})
     def never_save(*args):
         pytest.fail("A build with release blockers must not save the companion")
     monkeypatch.setattr(g, "save_baseline_book", never_save)

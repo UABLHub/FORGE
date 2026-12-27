@@ -1499,12 +1499,28 @@ def _excel_com_embed_inline(xlsx_path: Path, input_dir: Path, open_after: bool=F
         except Exception:
             pass
 
+        try:
+            wb.Queries.FastCombine = False
+            mark('PRIVACY_LEVELS_ON_BEFORE_SAVE')
+        except Exception as exc:
+            mark('PRIVACY_LEVELS_ON_FAILED', error=str(exc)[:200])
         xlsm_path = xlsx_path.with_suffix('.xlsm')
         mark('SAVE_AS_XLSM_BEGIN', xlsm=str(xlsm_path))
         wb.SaveAs(str(xlsm_path), FileFormat=52)
         wb.Save()
         mark('SAVE_AS_XLSM_DONE', xlsm=str(xlsm_path))
-        wb.Close(SaveChanges=True)
+        release_path = xlsx_path.with_name(xlsx_path.stem.replace('_STATIC-FALLBACK', '') + '_PROD.xlsx')
+        try:
+            mark('SAVE_AS_RELEASE_XLSX_BEGIN', release=str(release_path))
+            excel.DisplayAlerts = False
+            if release_path.exists():
+                release_path.unlink()
+            wb.SaveAs(str(release_path), FileFormat=51)
+            mark('SAVE_AS_RELEASE_XLSX_DONE', release=str(release_path))
+        except Exception as exc:
+            result['release_xlsx_error'] = str(exc)[:300]
+            mark('SAVE_AS_RELEASE_XLSX_FAILED', error=str(exc)[:200])
+        wb.Close(SaveChanges=False)
         wb = None
         try:
             mashup_check = validate_native_pq_package(xlsm_path, OUTPUT_LOADS)
@@ -1582,6 +1598,8 @@ def _excel_com_embed_inline(xlsx_path: Path, input_dir: Path, open_after: bool=F
             'pq_customXml_defs': has_pq_defs,
             'pq_verified_by_com': pq_verified,
             'native_pq_package_gate': native_pq_gate,
+            'xlsm_firewall_enabled': datamashup_firewall_enabled(xlsm_path),
+            'release_package': release_package_check(release_path),
         })
         mark('NATIVE_PACKAGE_PASS', xlsm=str(xlsm_path))
         return result
@@ -1820,6 +1838,13 @@ def excel_com_embed(xlsx_path: Path, input_dir: Path, out_dir: Path, run_id: str
             }
         res['xlsm'] = str(final_xlsm)
         res['copied_from_temp_xlsm'] = str(temp_xlsm)
+        temp_release = Path((res.get('release_package') or {}).get('path', ''))
+        if temp_release.name and temp_release.exists():
+            final_release = final_xlsm.with_name(final_xlsm.stem + '_PROD.xlsx')
+            shutil.copy2(temp_release, final_release)
+            res['release_package'] = release_package_check(final_release)
+        else:
+            res['release_package'] = {'path': str(temp_release), 'exists': False, 'ok': False}
         res['vbaProject.bin'] = has_vba
         res['connections.xml'] = has_conn
         res['mashup_connections'] = has_mashup_connections
@@ -3002,10 +3027,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A12'
+VERSION = 'V25.1 LITE A13'
 BUILD_NAME = 'FORGE Lite V25.1 A12 - Track A on rc87: scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A12'
+DISPLAY_VERSION = 'V25.1 A13'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3485,6 +3510,47 @@ def _forge_sheet_parts(zf: zipfile.ZipFile) -> Dict[str, str]:
     return out
 
 
+def datamashup_firewall_enabled(workbook_path: Path) -> Optional[bool]:
+    """Read FirewallEnabled from the DataMashup permissions saved in a workbook (None if absent)."""
+    import base64 as _b64
+    import struct as _struct
+    try:
+        with zipfile.ZipFile(workbook_path, 'r') as z:
+            for n in z.namelist():
+                if not (n.startswith('customXml/item') and n.endswith('.xml')) or 'Props' in n:
+                    continue
+                raw = z.read(n)
+                txt = raw.decode('utf-16') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else raw.decode('utf-8', 'ignore')
+                m = re.search(r'<DataMashup[^>]*>(.*?)</DataMashup>', txt, re.S)
+                if not m:
+                    continue
+                b = _b64.b64decode(m.group(1))
+                _ver, plen = _struct.unpack('<ii', b[:8])
+                off = 8 + plen
+                permlen = _struct.unpack('<i', b[off:off + 4])[0]
+                perm = b[off + 4:off + 4 + permlen].decode('utf-8', 'ignore')
+                fm = re.search(r'<FirewallEnabled>(true|false)</FirewallEnabled>', perm)
+                return None if not fm else fm.group(1) == 'true'
+    except Exception:
+        return None
+    return None
+
+
+def release_package_check(workbook_path: Path) -> Dict[str, Any]:
+    """Prod deliverable rules: file exists, no VBA project, privacy firewall on."""
+    out: Dict[str, Any] = {'path': str(workbook_path), 'exists': Path(workbook_path).exists()}
+    if not out['exists']:
+        out['ok'] = False
+        return out
+    with zipfile.ZipFile(workbook_path, 'r') as z:
+        names = set(z.namelist())
+    out['has_vba'] = 'xl/vbaProject.bin' in names
+    out['has_connections'] = 'xl/connections.xml' in names
+    out['firewall_enabled'] = datamashup_firewall_enabled(Path(workbook_path))
+    out['ok'] = bool(not out['has_vba'] and out['has_connections'] and out['firewall_enabled'] is True)
+    return out
+
+
 def validate_native_pq_package(workbook_path: Path, required_outputs: Dict[str, Tuple[str, str]]) -> Dict[str, Any]:
     result: Dict[str, Any] = {"status": "FAIL", "convention": None, "errors": [], "bindings": []}
     with zipfile.ZipFile(workbook_path, "r") as z:
@@ -3808,6 +3874,8 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["sla_days_decision_2026_12_26"] = ('if sev = "Critical" then 21 else if sev = "High" then 21 else if sev = "Medium" then 45 else if sev = "Low" then 180 else null' in q.get("fxSLADays", "")) and str(due_date("2026-01-01", "Medium")) == "2026-02-15" and due_date("2026-01-01", "Info") is None and due_date("2026-01-01", "Unknown") is None
     _vis_src = inspect.getsource(_apply_table_doctrine_com)
     checks["colors_are_conditional_formatting"] = "FormatConditions.Add(Type=1" in _vis_src and "group_rng.Interior.Color" not in _vis_src
+    checks["shipped_workbook_privacy_levels_on"] = "wb.Queries.FastCombine = False" in inspect.getsource(_excel_com_embed_inline)
+    checks["macro_free_prod_release_saved"] = "FileFormat=51" in inspect.getsource(_excel_com_embed_inline)
     checks["cf_fallback_anchored_on_first_data_cell"] = "ws.Cells(2, col).Select()" in _vis_src
     raw_q = q.get("qry_RawSource", "")
     checks["rawsource_firewall_safe"] = "Folder.Files(InputFolder)" in raw_q and "qry_Parameters" not in raw_q and "Excel.CurrentWorkbook" not in raw_q
@@ -3862,6 +3930,8 @@ def main():
     release_blockers = list(integrity["release_blockers"])
     if not com_result.get('success'):
         release_blockers.append("native_build_not_certified")
+    elif not (com_result.get('release_package') or {}).get('ok'):
+        release_blockers.append("prod_release_xlsx_not_macro_free_privacy_on")
     release_blockers = sorted(set(release_blockers))
     release_status = "NOT_RELEASABLE" if release_blockers else "RELEASABLE_PENDING_DEV_BOX_GATES"
     if metrics.get('baseline_book') and release_blockers:
