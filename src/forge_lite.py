@@ -3027,7 +3027,7 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
 VERSION = 'V25.1 LITE A14'
-BUILD_NAME = 'FORGE Lite V25.1 A12 - Track A on rc87: scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
+BUILD_NAME = 'FORGE Lite V25.1 A14 - Track A on rc87: macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
 DISPLAY_VERSION = 'V25.1 A14'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
