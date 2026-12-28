@@ -3,7 +3,7 @@
 Run on the Dev Windows machine (Python + pywin32 + desktop Excel), against a workbook the
 generator just built natively:
 
-    py tools\\dev_workflow_gate.py --workbook C:\\ACAS\\Reports\\FORGE_V25_1_LITE_A13_R01_PROD.xlsx
+    py tools\\dev_workflow_gate.py --workbook C:\\ACAS\\Reports\\FORGE_V25_1_LITE_A24_R01_PROD.xlsx
 
 Test the *_PROD.xlsx: it is the macro-free file meant for prod. The .xlsm stays on Dev.
 
@@ -17,11 +17,10 @@ counted only when they hold a value: a cleared table keeps blank rows, and those
 
 Tests, in the order an operator works:
   T0  open the copy; record privacy settings, table source types, conditional formatting, rows
-  T1  refresh each query in dependency order
+  T1  refresh the six loaded query tables in dependency order (A24; earlier builds have eight)
   T2  clear every query table (select the data, press Delete), save, close, reopen, refresh in order
   T3  Refresh All (a heartbeat keeps the watchdog informed while it runs); nothing may still be refreshing
-  P   compare the refreshed POAM and Baseline rows with the build's *_PYTHON_REFERENCE.xlsx,
-      column by column (POAMRowKey, Host (IP), Severity, CAT, DueDate, Status, Cross Reference, ...)
+  P   compare every stable operator-table column with *_PYTHON_REFERENCE.xlsx after T1, T2 and T3
 
 Pass rules:
   - every table refreshes without error, inside --table-budget seconds
@@ -50,15 +49,18 @@ ORDER = [
     ("qry_ComplianceBaseline", "Compliance Baseline", "tblComplianceBaseline"),
     ("qry_RouteReconciliation", "Route Reconciliation", "tblRouteReconciliation"),
 ]
+# A24 defines these queries but does not bind their results to worksheets.
+CONNECTION_ONLY = [x for x in ORDER if x[0] in {"qry_NormalizedSource", "qry_RouteReconciliation"}]
+A24_ORDER = [x for x in ORDER if x not in CONNECTION_ONLY]
+PHASES = ("T1_refresh_in_order", "T2_clear_save_reopen_refresh", "T3_refresh_all")
+VOLATILE_COLUMNS = {"LastModified"}
+DATE_COLUMNS = {"DueDate", "TargetCompletion", "ActualCompletionDate", "First Observed"}
 OPERATOR_SHEETS = ["Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline"]
 CF_COLUMNS = ["Severity", "CAT", "Status", "SLAStatus"]
-# Python-vs-Power-Query parity: these sheets, compared on these columns where present.
+# Python-vs-Power-Query parity: every stable reference column on these sheets.
 PARITY_SHEETS = {"qry_VulnerabilityPOAM": "Vulnerability POAM", "qry_CompliancePOAM": "Compliance POAM",
                  "qry_ApplicationPOAM": "Application POAM", "qry_ComplianceBaseline": "Compliance Baseline"}
-PARITY_COLUMNS = ["POAMRowKey", "FindingKey", "Plugin ID", "Host (IP)", "Severity", "CAT", "DueDate", "Status",
-                  "Cross Reference", "CAT Source Field", "Scanner Result", "Scanner Result Validation",
-                  "EvidenceVariantKeyList"]
-# Multi-value cells: compared as sets, so a different order of the same members is not a mismatch.
+# Multi-value cells: compare sorted members, retaining multiplicity.
 LIST_COLUMNS = {"Host (IP)", "EvidenceVariantKeyList"}
 
 
@@ -69,14 +71,14 @@ def norm_cell(v):
         return f"{v.year:04d}-{v.month:02d}-{v.day:02d}"
     if isinstance(v, float) and v.is_integer():
         return str(int(v))
-    t = str(v).strip()
-    if len(t) >= 10 and t[4] == "-" and t[7] == "-" and t[:4].isdigit():
-        return t[:10]
-    return t
+    return str(v).strip()
 
 
 def norm_value(col, v):
     t = norm_cell(v)
+    # Never truncate date-looking evidence, identifiers or remarks.
+    if col in DATE_COLUMNS and len(t) >= 10 and t[4] == "-" and t[7] == "-" and t[:4].isdigit():
+        t = t[:10]
     if col in LIST_COLUMNS and t:
         import re as _re
         return "; ".join(sorted(x.strip() for x in _re.split(r"[;\n]", t) if x.strip()))
@@ -89,33 +91,47 @@ def parity_rows(header, rows, cols):
 
 
 def compare_parity(excel_snap, reference_path):
-    """Compare Excel tables after refresh with the Python reference workbook, column by column."""
+    """Compare every stable reference column, preserving schema and row multiplicity."""
     import collections
     import openpyxl
     out = {}
     wb = openpyxl.load_workbook(reference_path, read_only=True, data_only=True)
-    for q, sheet in PARITY_SHEETS.items():
-        snap = excel_snap.get(q)
-        if not isinstance(snap, dict) or sheet not in wb.sheetnames:
-            out[q] = {"error": "missing in Excel snapshot or Python reference"}
-            continue
-        ref = list(wb[sheet].iter_rows(values_only=True))
-        ref_hdr = [str(h or "") for h in (ref[0] if ref else [])]
-        cols = [c for c in PARITY_COLUMNS if c in snap["header"] and c in ref_hdr]
-        # A parity column the Python reference has but Excel lacks is a failure, never a silent skip.
-        missing_in_excel = [c for c in PARITY_COLUMNS if c in ref_hdr and c not in snap["header"]]
-        a = collections.Counter(parity_rows(ref_hdr, ref[1:], cols))
-        b = collections.Counter(parity_rows(snap["header"], snap["rows"], cols))
-        only_py, only_pq = list((a - b).elements()), list((b - a).elements())
-        out[q] = {"columns": cols, "missing_in_excel": missing_in_excel, "python_rows": sum(a.values()), "power_query_rows": sum(b.values()),
-                  "only_python": len(only_py), "only_power_query": len(only_pq),
-                  "sample_only_python": [dict(zip(cols, r)) for r in only_py[:3]],
-                  "sample_only_power_query": [dict(zip(cols, r)) for r in only_pq[:3]]}
+    try:
+        for q, sheet in PARITY_SHEETS.items():
+            snap = excel_snap.get(q)
+            if not isinstance(snap, dict) or sheet not in wb.sheetnames:
+                out[q] = {"error": "missing in Excel snapshot or Python reference"}
+                continue
+            ref = list(wb[sheet].iter_rows(values_only=True))
+            ref_hdr = [str(h or "") for h in (ref[0] if ref else [])]
+            excel_hdr = snap["header"]
+            if (not ref_hdr or not excel_hdr or "" in ref_hdr or "" in excel_hdr
+                    or len(set(ref_hdr)) != len(ref_hdr) or len(set(excel_hdr)) != len(excel_hdr)):
+                out[q] = {"error": "empty, blank or duplicate header in comparison"}
+                continue
+            cols = [c for c in ref_hdr if c not in VOLATILE_COLUMNS and c in excel_hdr]
+            missing_in_excel = [c for c in ref_hdr if c not in excel_hdr]
+            extra_in_excel = [c for c in excel_hdr if c not in ref_hdr]
+            if not cols:
+                out[q] = {"error": "no stable columns to compare"}
+                continue
+            a = collections.Counter(parity_rows(ref_hdr, ref[1:], cols))
+            b = collections.Counter(parity_rows(excel_hdr, snap["rows"], cols))
+            only_py, only_pq = list((a - b).elements()), list((b - a).elements())
+            out[q] = {"columns": cols, "missing_in_excel": missing_in_excel, "extra_in_excel": extra_in_excel,
+                      "python_rows": sum(a.values()), "power_query_rows": sum(b.values()),
+                      "only_python": len(only_py), "only_power_query": len(only_pq),
+                      "sample_only_python": [dict(zip(cols, r)) for r in only_py[:3]],
+                      "sample_only_power_query": [dict(zip(cols, r)) for r in only_pq[:3]]}
+    finally:
+        wb.close()
     return out
+
 # Python build metric -> query whose loaded table should hold that many rows.
 EXPECTED_FROM_METRICS = {
     "qry_RawSource": "source_rows",
     "qry_NormalizedSource": "source_rows",
+    "qry_NeedsClassification": "needs_classification",
     "qry_VulnerabilityPOAM": "vulnerability_poam",
     "qry_CompliancePOAM": "compliance_poam",
     "qry_ApplicationPOAM": "application_poam",
@@ -129,8 +145,8 @@ def find_reference(src: Path, explicit: str):
         return str(p) if p.exists() else None
     base = src.stem.split("_STATIC")[0]
     base = base[:-5] if base.endswith("_PROD") else base
-    cands = sorted(src.parent.glob(base + "*_PYTHON_REFERENCE.xlsx"))
-    return str(cands[-1]) if cands else None
+    path = src.parent / (base + "_PYTHON_REFERENCE.xlsx")
+    return str(path) if path.exists() else None
 
 
 def find_expected(src: Path, explicit: str):
@@ -138,8 +154,7 @@ def find_expected(src: Path, explicit: str):
     if path is None:
         base = src.stem.split("_STATIC")[0]
         base = base[:-5] if base.endswith("_PROD") else base
-        cands = sorted(src.parent.glob(base + "*GATE_RESULT.json")) or sorted(src.parent.glob("*GATE_RESULT.json"))
-        path = cands[-1] if cands else None
+        path = src.parent / (base + "_GATE_RESULT.json")
     if path is None or not path.exists():
         return None, None
     m = json.loads(path.read_text(encoding="utf-8")).get("metrics", {})
@@ -147,18 +162,59 @@ def find_expected(src: Path, explicit: str):
     return exp, str(path)
 
 
+def load_plan(expected_src):
+    """Fail closed: use the build manifest, never infer a plan from missing Excel tables."""
+    if not expected_src:
+        raise ValueError("Matching build gate not found; pass --expected.")
+    gate = json.loads(Path(expected_src).read_text(encoding="utf-8"))
+    metrics = gate.get("metrics", {})
+    declared = metrics.get("loaded_query_outputs")
+    retired = metrics.get("connection_only_queries")
+    if declared is None and retired is None and gate.get("version") != "V25.1 LITE A24":
+        return ORDER, []
+    if (declared != {q: [s, t] for q, s, t in A24_ORDER}
+            or retired != {q: [s, t] for q, s, t in CONNECTION_ONLY}):
+        raise ValueError("Build output manifest does not match the A24 six-load contract.")
+    return A24_ORDER, CONNECTION_ONLY
+
+
+def atomic_json(path, obj):
+    path = Path(path)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(obj, default=str), encoding="utf-8")
+    for attempt in range(10):
+        try:
+            temp.replace(path)
+            return
+        except PermissionError:
+            # Windows may briefly lock the progress file while the parent reads it.
+            if attempt == 9:
+                raise
+            time.sleep(0.05)
+
+
+def timeout_reason(now, last_activity, refresh_started, inactivity, total_budget):
+    if refresh_started is not None and now - refresh_started > total_budget:
+        return f"REFRESH ALL hard budget exceeded ({total_budget}s)"
+    if now - last_activity > inactivity:
+        return f"STALLED (no progress for {inactivity}s)"
+    return ""
+
+
 # ---------------------------------------------------------------- child (does the Excel work)
 def child(cfg_path):
     cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
     progress = Path(cfg["progress"])
-    report = {"tests": {}, "errors": [], "environment": {}}
+    order = cfg["order"]
+    retired = cfg["connection_only"]
+    report = {"tests": {}, "errors": [], "environment": {}, "excel_snapshots": {}}
 
     def mark(stage, **kw):
         kw.update(stage=stage, t=time.time())
-        progress.write_text(json.dumps(kw), encoding="utf-8")
+        atomic_json(progress, kw)
 
     def save_report():
-        Path(cfg["result"]).write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        atomic_json(cfg["result"], report)
 
     import pythoncom
     import win32com.client
@@ -197,7 +253,7 @@ def child(cfg_path):
 
     def counts(wb):
         out = {}
-        for q, sheet, tbl in ORDER:
+        for q, sheet, tbl in order:
             try:
                 out[q] = nonblank_rows(table(wb, sheet, tbl))
             except Exception as exc:
@@ -206,7 +262,7 @@ def child(cfg_path):
 
     def refresh_in_order(wb, label):
         steps = []
-        for q, sheet, tbl in ORDER:
+        for q, sheet, tbl in order:
             mark("REFRESH_BEGIN", test=label, query=q)
             t0 = time.monotonic()
             err = ""
@@ -233,6 +289,37 @@ def child(cfg_path):
         except Exception as exc:
             report["environment"][f"fast_combine_{when}"] = f"ERROR {exc}"
 
+    def take_snapshot(wb, label):
+        snap = {}
+        for q, sheet in PARITY_SHEETS.items():
+            tbl = next(t for qq, _, t in order if qq == q)
+            try:
+                lo = table(wb, sheet, tbl)
+                hdr = [str(h or "") for h in (lo.HeaderRowRange.Value[0] if lo.HeaderRowRange is not None else [])]
+                body = lo.DataBodyRange
+                vals = [] if body is None else body.Value
+                if vals and not isinstance(vals[0], tuple):
+                    vals = (vals,)
+                snap[q] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
+            except Exception as exc:
+                snap[q] = f"ERROR {exc}"
+        report["excel_snapshots"][label] = snap
+        save_report()
+
+
+    def check_connection_only(wb, when):
+        state = {}
+        for q, sheet, _tbl in retired:
+            try:
+                query_exists = str(wb.Queries(q).Name) == q
+                table_count = int(wb.Worksheets(sheet).ListObjects.Count)
+                independent = [str(conn.Name) for conn in wb.Connections
+                               if str(conn.Name) in (q, "Query - " + q) and bool(conn.RefreshWithRefreshAll)]
+                state[q] = {"query_exists": query_exists, "table_count": table_count, "independent_refresh": independent}
+            except Exception as exc:
+                state[q] = {"error": str(exc)}
+        report["environment"]["connection_only_" + when] = state
+
     wb = None
     try:
         wb = open_wb()
@@ -243,8 +330,9 @@ def child(cfg_path):
             except Exception as exc:
                 report["errors"].append(f"could not turn FastCombine off: {exc}")
         privacy(wb, "under_test")
+        check_connection_only(wb, "as_built")
         src_types = {}
-        for q, sheet, tbl in ORDER:
+        for q, sheet, tbl in order:
             try:
                 src_types[q] = int(table(wb, sheet, tbl).SourceType)
             except Exception as exc:
@@ -271,10 +359,12 @@ def child(cfg_path):
         report["tests"]["conditional_formatting"] = cf
         save_report()
 
-        refresh_in_order(wb, "T1_refresh_in_order")
+        refresh_in_order(wb, PHASES[0])
+        mark("SNAPSHOT", test="T1")
+        take_snapshot(wb, PHASES[0])
 
         mark("CLEAR")
-        for q, sheet, tbl in ORDER:
+        for q, sheet, tbl in order:
             try:
                 lo = table(wb, sheet, tbl)
                 if lo.DataBodyRange is not None:
@@ -287,28 +377,11 @@ def child(cfg_path):
         wb.Close(SaveChanges=False)
         wb = open_wb()
         privacy(wb, "after_reopen")
-        refresh_in_order(wb, "T2_clear_save_reopen_refresh")
-
-        def take_snapshot(label):
-            snap = {}
-            for q, sheet in PARITY_SHEETS.items():
-                tbl = next(t for qq, _, t in ORDER if qq == q)
-                try:
-                    lo = table(wb, sheet, tbl)
-                    hdr = [str(h or "") for h in (lo.HeaderRowRange.Value[0] if lo.HeaderRowRange is not None else [])]
-                    body = lo.DataBodyRange
-                    vals = [] if body is None else body.Value
-                    if vals and not isinstance(vals[0], tuple):
-                        vals = (vals,)
-                    snap[q] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
-                except Exception as exc:
-                    snap[q] = f"ERROR {exc}"
-            report["excel_snapshot"] = snap
-            report["excel_snapshot_after"] = label
-            save_report()
+        check_connection_only(wb, "after_reopen")
+        refresh_in_order(wb, PHASES[1])
 
         mark("SNAPSHOT", test="T2")
-        take_snapshot("T2_clear_save_reopen_refresh")
+        take_snapshot(wb, PHASES[1])
 
         # Refresh All runs synchronously (BackgroundQuery is off), so this call blocks until every
         # table is done. A side thread keeps the progress file moving so the watchdog does not
@@ -316,6 +389,7 @@ def child(cfg_path):
         import threading
         done = threading.Event()
         t0 = time.monotonic()
+        deadline = t0 + cfg["total_budget"]
 
         def heartbeat():
             while not done.wait(15):
@@ -331,26 +405,26 @@ def child(cfg_path):
             t3["error"] = str(exc)
         finally:
             done.set()
-        deadline = time.monotonic() + cfg["total_budget"]
+            hb.join()
         busy, probe_errors = [], []
-        while time.monotonic() < deadline:
+        while True:
             busy, probe_errors = [], []
-            for q, sheet, tbl in ORDER:
+            for q, sheet, tbl in order:
                 try:
                     if table(wb, sheet, tbl).QueryTable.Refreshing:
                         busy.append(q)
                 except Exception as exc:
                     probe_errors.append(f"{q}: {exc}")
-            if not busy:
+            if not busy or time.monotonic() >= deadline:
                 break
-            mark("REFRESH_ALL_WAIT", query=",".join(busy))
+            mark("REFRESH_ALL_WAIT", query=",".join(busy), seconds=round(time.monotonic() - t0))
             time.sleep(2)
         t3.update({"seconds": round(time.monotonic() - t0, 1), "still_refreshing": busy,
                    "probe_errors": probe_errors, "counts": counts(wb)})
         report["tests"]["T3_refresh_all"] = t3
         save_report()
         mark("SNAPSHOT", test="T3")
-        take_snapshot("T3_refresh_all")
+        take_snapshot(wb, PHASES[2])
         mark("DONE")
     except Exception as exc:
         report["errors"].append(str(exc))
@@ -370,13 +444,25 @@ def child(cfg_path):
 
 
 # ---------------------------------------------------------------- parent (watchdog + verdict)
-def verdict(rep, expected, table_budget, total_budget):
+def verdict(rep, expected, table_budget, total_budget, order=ORDER, retired=(), strict_phase=False):
     checks = []
 
     def add(name, ok, detail=""):
         checks.append({"check": name, "pass": bool(ok), "detail": detail})
 
     env = rep.get("environment", {})
+    query_names = [q for q, _, _ in order]
+    if strict_phase:
+        add("privacy enforced as built and after reopen", env.get("fast_combine_as_built") is False and env.get("fast_combine_after_reopen") is False)
+        types = env.get("list_object_source_types", {})
+        add("every loaded surface is query-bound", set(types) == set(query_names) and all(v == 3 for v in types.values()), json.dumps(types))
+        if retired:
+            add("every A24 load has Python reference count", all(isinstance((expected or {}).get(q), int) for q in query_names))
+            for when in ("as_built", "after_reopen"):
+                actual = env.get("connection_only_" + when, {})
+                for q, _, _ in retired:
+                    state = actual.get(q, {})
+                    add(f"{q} connection-only {when}", state.get("query_exists") is True and state.get("table_count") == 0 and state.get("independent_refresh") == [], json.dumps(state))
     add("expected counts come from the Python build", bool(expected), rep.get("expected_source") or "no *_GATE_RESULT.json found; pass --expected")
     add("macros disabled as in prod", env.get("macros", "").startswith("disabled"), env.get("macros", "unknown"))
     add("privacy levels enforced (FastCombine off)", env.get("fast_combine_under_test") is False, str(env.get("fast_combine_under_test")))
@@ -389,7 +475,7 @@ def verdict(rep, expected, table_budget, total_budget):
         if not steps:
             add(f"{label} completed", False, "did not run or stalled")
             continue
-        add(f"{label} completed all {len(ORDER)} tables", len(steps) == len(ORDER), f"{len(steps)} of {len(ORDER)}")
+        add(f"{label} completed all {len(order)} tables", [step.get("query") for step in steps] == query_names, f"{len(steps)} of {len(order)}")
         for s in steps:
             add(f"{label} {s['query']} no error", not s["error"], s["error"][:200])
             add(f"{label} {s['query']} under {table_budget}s", isinstance(s["seconds"], (int, float)) and s["seconds"] <= table_budget, f"{s['seconds']}s")
@@ -399,35 +485,39 @@ def verdict(rep, expected, table_budget, total_budget):
         comp = next((s for s in steps if s["query"] == "qry_CompliancePOAM"), None)
         add(f"{label} Compliance POAM non-empty", comp is not None and isinstance(comp["rows"], int) and comp["rows"] > 0, str(comp and comp["rows"]))
     cleared = rep["tests"].get("T2_counts_after_clear", {})
-    if cleared:
-        add("Clear leaves no data in query tables", all(v == 0 for v in cleared.values() if isinstance(v, int)), json.dumps(cleared))
+    add("Clear leaves no data in query tables", set(cleared) == set(query_names) and all(isinstance(v, int) and v == 0 for v in cleared.values()), json.dumps(cleared))
     t3 = rep["tests"].get("T3_refresh_all", {})
     if "counts" in t3:
         add("T3 Refresh All raised no error", "error" not in t3, t3.get("error", "")[:200])
         add("T3 nothing still refreshing", not t3.get("still_refreshing"), ",".join(t3.get("still_refreshing", [])))
         add("T3 refresh state readable", not t3.get("probe_errors"), "; ".join(t3.get("probe_errors", []))[:200])
         add(f"T3 Refresh All under {total_budget}s", t3.get("seconds", 1e9) <= total_budget, f"{t3.get('seconds')}s")
+        add("T3 counts include every loaded table", set(t3["counts"]) == set(query_names), json.dumps(t3["counts"]))
         for q, n in t3["counts"].items():
             exp = expected.get(q)
             if isinstance(exp, int):
                 add(f"T3 {q} rows equal Python build", n == exp, f"{n} vs {exp}")
     else:
         add("T3 Refresh All completed", False, t3.get("error", "did not run"))
-    parity = rep.get("parity")
-    if parity is None:
-        if not rep.get("python_reference"):
-            add("Python reference found for row-by-row parity", False, "no *_PYTHON_REFERENCE.xlsx next to the workbook; pass --python-reference")
-        else:
-            add("row-by-row parity ran", False, "reference found, but no Excel snapshot was taken (the run stopped before T2 finished)")
-    else:
-        add(f"row-by-row parity measured after {rep.get('excel_snapshot_after', '?')}", True, rep.get("excel_snapshot_after", ""))
+    def check_parity(parity, label):
+        if parity is None:
+            add("Python reference found for row-by-row parity" if not rep.get("python_reference") else f"row-by-row parity ran after {label}", False,
+                "reference missing" if not rep.get("python_reference") else "no Excel snapshot")
+            return
+        add(f"row-by-row parity measured after {label}", set(parity) == set(PARITY_SHEETS), label)
         for q, r in parity.items():
             if "error" in r:
-                add(f"parity {q}", False, r["error"])
+                add(f"parity {q} ({label})", False, r["error"])
                 continue
-            add(f"parity {q} has every Python column", not r.get("missing_in_excel"), ", ".join(r.get("missing_in_excel") or []))
-            add(f"parity {q} rows match Python ({', '.join(r['columns'])})", r["only_python"] == 0 and r["only_power_query"] == 0,
+            add(f"parity {q} has every Python column ({label})", not r.get("missing_in_excel") and not r.get("extra_in_excel"),
+                json.dumps({"missing": r.get("missing_in_excel", []), "extra": r.get("extra_in_excel", [])}))
+            add(f"parity {q} rows match Python ({label})", r["only_python"] == 0 and r["only_power_query"] == 0,
                 f"only in Python {r['only_python']}, only in Power Query {r['only_power_query']}; e.g. {json.dumps(r['sample_only_python'][:1] + r['sample_only_power_query'][:1])[:300]}")
+    if strict_phase:
+        for label in PHASES:
+            check_parity(rep.get("parity_by_phase", {}).get(label), label)
+    else:
+        check_parity(rep.get("parity"), rep.get("excel_snapshot_after", "?"))
     for k, v in rep["tests"].get("conditional_formatting", {}).items():
         add(f"conditional formatting on {k}", isinstance(v, dict) and v.get("count", 0) > 0, json.dumps(v)[:200])
     for e in rep.get("errors", []):
@@ -452,9 +542,12 @@ def main():
     import shutil
     src = Path(a.workbook).resolve()
     copy = src.with_name(src.stem + "_WORKFLOW_TEST" + src.suffix)
-    shutil.copy2(src, copy)
     expected, expected_src = find_expected(src, a.expected)
-    cfg = {"copy": str(copy), "progress": str(copy) + ".progress.json", "result": str(copy) + ".workflow_raw.json",
+    order, retired = load_plan(expected_src)
+    shutil.copy2(src, copy)
+    if expected is not None:
+        expected = {q: n for q, n in expected.items() if q in {item[0] for item in order}}
+    cfg = {"order": order, "connection_only": retired, "copy": str(copy), "progress": str(copy) + ".progress.json", "result": str(copy) + ".workflow_raw.json",
            "pidfile": str(copy) + ".excel_pid", "table_budget": a.table_budget, "total_budget": a.total_budget,
            "macros_on": a.macros_on, "fast_combine": a.fast_combine}
     cfg_path = str(copy) + ".cfg.json"
@@ -463,19 +556,28 @@ def main():
         Path(f).unlink(missing_ok=True)
     proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--_child", cfg_path])
     last, last_stage, last_t, stalled = "", "", time.monotonic(), ""
+    refresh_started = None
+    stopped_reason = ""
     while proc.poll() is None:
         try:
             cur = Path(cfg["progress"]).read_text(encoding="utf-8")
             if cur != last:
-                last, last_t = cur, time.monotonic()
                 p = json.loads(cur)
+                last, last_t = cur, time.monotonic()
                 last_stage = p.get("stage", "")
+                if last_stage.startswith("REFRESH_ALL"):
+                    if refresh_started is None:
+                        refresh_started = last_t - max(0, p.get("seconds", 0))
+                else:
+                    refresh_started = None
                 print("FORGE workflow:", last_stage, p.get("test", ""), p.get("query", ""), flush=True)
         except Exception:
             pass
-        if time.monotonic() - last_t > a.inactivity:
+        stopped_reason = timeout_reason(time.monotonic(), last_t, refresh_started, a.inactivity, a.total_budget)
+        if stopped_reason:
             stalled = last
             proc.kill()
+            proc.wait(timeout=10)
             try:
                 pid = int(Path(cfg["pidfile"]).read_text(encoding="utf-8").strip())
                 subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
@@ -488,18 +590,28 @@ def main():
     rep["expected_counts"] = expected
     ref = find_reference(src, a.python_reference)
     rep["python_reference"] = ref
-    if ref and isinstance(rep.get("excel_snapshot"), dict) and rep["excel_snapshot"]:
-        try:
-            rep["parity"] = compare_parity(rep["excel_snapshot"], ref)
-        except Exception as exc:
-            rep["parity"] = {"all": {"error": f"parity compare failed: {exc}"}}
-    rep.pop("excel_snapshot", None)
+    rep["parity_by_phase"] = {}
+    if ref:
+        for label, snapshot in rep.get("excel_snapshots", {}).items():
+            try:
+                rep["parity_by_phase"][label] = compare_parity(snapshot, ref)
+            except Exception as exc:
+                rep["parity_by_phase"][label] = {"all": {"error": f"parity compare failed: {exc}"}}
+    rep.pop("excel_snapshots", None)
+    # Compatibility summary; phase-specific results remain authoritative.
+    for label in reversed(PHASES):
+        if label in rep["parity_by_phase"]:
+            rep["parity"] = rep["parity_by_phase"][label]
+            rep["excel_snapshot_after"] = label
+            break
     if stalled:
         if last_stage in ("QUIT", "DONE"):
             rep.setdefault("notes", []).append("Excel hung while quitting after the tests finished; the tests themselves completed.")
         else:
-            rep["errors"].append(f"STALLED (no progress for {a.inactivity}s) at {stalled}")
-    checks = verdict(rep, expected, a.table_budget, a.total_budget)
+            rep["errors"].append(f"{stopped_reason} at {stalled}")
+    elif proc.returncode not in (0, None):
+        rep["errors"].append(f"Excel child exited with code {proc.returncode}")
+    checks = verdict(rep, expected, a.table_budget, a.total_budget, order, retired, strict_phase=True)
     failed = [c for c in checks if not c["pass"]]
     rep["checks"] = checks
     rep["verdict"] = "PASS" if checks and not failed else "FAIL"
@@ -521,8 +633,9 @@ def main():
     lines += ["## T3 Refresh All", "", f"{t3.get('seconds')}s; still refreshing: {t3.get('still_refreshing')}; counts: {json.dumps(t3.get('counts'))}", ""]
     lines += ["## Python vs Power Query parity", "", f"Reference: {rep.get('python_reference')}", "",
               "| Table | Python rows | Power Query rows | Only in Python | Only in Power Query |", "| --- | --- | --- | --- | --- |"]
-    for q, r in (rep.get("parity") or {}).items():
-        lines.append(f"| {q} | {r.get('python_rows')} | {r.get('power_query_rows')} | {r.get('only_python')} | {r.get('only_power_query')} |")
+    for label in PHASES:
+        for q, r in rep["parity_by_phase"].get(label, {}).items():
+            lines.append(f"| {label}: {q} | {r.get('python_rows')} | {r.get('power_query_rows')} | {r.get('only_python')} | {r.get('only_power_query')} |")
     lines.append("")
     lines += ["## Failed checks", ""] + [f"- {c['check']}: {c['detail']}" for c in failed] + [""]
     lines += [f"- note: {n}" for n in rep.get("notes", [])]
