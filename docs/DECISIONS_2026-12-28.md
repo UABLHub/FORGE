@@ -80,3 +80,14 @@ verifier, Gemini; unanimous HOLD on RC1 because of lifecycle integrity).
   until Steven chooses otherwise. Claude keeps an optional lifecycle fixture ready to run with `-InputDir`.
 
 ### D8. Dispositions (False Positive / Risk Accepted): deferred to the next round.
+
+### D9. Priority: a successful Power Query run first; parity later (Steven, 2026-12-28 18:01 ET)
+- Pause maintaining parity across the FORGE lanes (Python, Power Query, VBA). The priority is: the
+  prebake builds the workbook with every PQ query properly in place; those queries refresh
+  successfully on the Dev box; then the same workbook refreshes successfully in prod.
+- Gate consequence: Python-vs-PQ parity becomes ADVISORY (reported, never a failure). A run fails only
+  on PQ health: a query or refresh error; a loaded table missing, unbound or not refreshed by Refresh All;
+  Excel error values in outputs or the summary; privacy off; macros present; time budgets exceeded.
+- Lifecycle findings from the RC2 review (V1 M1–M5) and parity minors go to the backlog, after prod.
+- Work split: ChatGPT and Gemini do the building and detailed review; Claude's agents do only
+  high-level code and logic review; Claude orchestrates.
