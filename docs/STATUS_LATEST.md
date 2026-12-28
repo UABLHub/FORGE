@@ -1,19 +1,26 @@
-# FORGE Lite: current status (2026-12-27 23:40 ET), V25.1 LITE A23
+# FORGE Lite: current status (2026-12-28 05:40 UTC), V25.1 LITE A25B
 
 The shared source of truth for Claude, ChatGPT and Gemini. Read this first.
 
 ## Where we are
-- Branch `track-a/rc87-hardening`, generator `src/forge_lite.py`, patches a01–a23 in `tools/patches/`.
-- Linux: 44/44 tests. Mirror corpus (`testdata/FORGE_PROD_MIRROR_Run01.zip`) gives 10923 / 560 / 123 / 97.
-- **Dev box, real Excel, privacy levels ON, macros off (A22 run, 2026-12-27 22:02):**
-  - The native build passed. The macro-free `_PROD.xlsx` passes its package check
-    (no VBA, FirewallEnabled=true).
-  - **Parity is complete.** The Power Query output equals the Python lane on all 780 POAM and
-    Baseline rows and on every column, including POAM ID, DueDate and EvidenceVariantKeyList.
-  - T1 (refresh in dependency order) and T2 (clear, save, reopen, refresh) both completed with
-    correct counts. Clear leaves no data. Conditional formatting is present.
+- Branch `track-a/rc87-hardening`, generator `src/forge_lite.py`, patches a01–a25b in `tools/patches/`.
+- Linux: 57/57 tests. Mirror corpus (`testdata/FORGE_PROD_MIRROR_Run01.zip`) gives 10923 / 560 / 123 / 97.
+- **Since A23:** A24 (ChatGPT) connection-only Normalized Source and Route Reconciliation, privacy on
+  from the first load, stricter gate with a parent-enforced Refresh All deadline. A24B: Security Center
+  dates parse in both lanes (before this, real exports got no due dates). A25A: Power Query field lookups no longer
+  raise and catch errors (~2.5–3M per evaluation). A25B: the runner always writes FORGE_RESULTS.zip, the COM
+  checkpoint log is copied to the results, and `--com-timeout` defaults to 1800.
+- **Dev box, A22 (2026-12-27):** full lane parity on all 780 rows and every column; T1/T2 correct.
+  A24/A25 timing not yet measured.
+- **Dev run:** `powershell -NoProfile -ExecutionPolicy Bypass -File C:\ACAS\FORGE_A14\tools\Run-ForgeDevTest.ps1`
+  (one script; give Steven this, not long pastes). Steven turns on Fast Data Load once in Excel (a per-user setting).
+- **Swarm review 2026-12-28:** `history/reviews/swarm_2026-12-28/README.md` ranks every finding
+  (10 Tier 0 data-loss items, lifecycle decisions, gate gaps). Convergence on speed:
+  `history/reviews/convergence_2026-12-28.md`.
+- **Next:** ChatGPT builds A25 (column-wise, route-first Normalized), checked against Gemini's 8-point checklist and
+  Claude's replay. Claude takes the Tier 0 fixes and ports the gate false-PASS fixes.
 
-## The open problem: refresh time with privacy levels on
+## A22 baseline: refresh time with privacy levels on (before A24)
 Seconds per table, one table at a time (T1; T2 within ±10%):
 
 | Table | Rows | Seconds |
@@ -37,15 +44,9 @@ Seconds per table, one table at a time (T1; T2 within ±10%):
 - **Not allowed:** a staging table read back via Excel.CurrentWorkbook (the original prod failure
   topology); macros; turning privacy levels off.
 
-### Options on the table (to converge on)
-1. Make NormalizedSource and RouteReconciliation connection-only (not loaded). Saves the cost of
-   writing 2 × 10923 wide rows to sheets. Raw Source stays loaded. Expected total ~8 minutes.
-2. Make qry_NormalizedSource itself cheaper: fewer columns before the per-row work, no per-row
-   record lookups (fxRecordFieldOrDefault), column-wise transforms instead of
-   Table.FromRecords, narrower projections per POAM.
-3. Make each POAM query read a narrow intermediate query (only the columns it needs), still a
-   query reference, not a loaded table.
-4. Track B: one rules spec generating M, Python and VBA; Python prebakes; refresh only on demand.
+
+A24 removes the Normalized and Route Reconciliation loads (~667 s). A25A removes the per-row error
+handling that every remaining table repeats. The Dev run will measure both.
 
 ## Other open items
 - Executive Summary is not live in Power Query (release blocker).
@@ -53,6 +54,7 @@ Seconds per table, one table at a time (T1; T2 within ±10%):
 - Baseline seed suppression differs between lanes when a closed finding reopens.
 - Manual closure does not move a row to the Baseline.
 - Vulnerability Repository is still in Lite.
+- See the swarm README for the full ranked list.
 - The A22 build logged VISUALS_CF_FAILED: the amber 'unexpected value' rule was not added. Fixed
   in a23 (R1C1, no active-cell dependence); a Dev run will confirm.
 
