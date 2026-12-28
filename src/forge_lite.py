@@ -1202,6 +1202,7 @@ def _apply_table_doctrine_com(ws, mark=None) -> None:
                     except Exception:
                         pass
             except Exception as exc:
+                _CF_FALLBACK_FAILURES.append({'sheet': ws.Name, 'column': h, 'error': 'VISUALS_CF_FAILED: ' + str(exc)[:200]})
                 mark('VISUALS_CF_FAILED', sheet=ws.Name, column=h, error=str(exc)[:200])
             mark('VISUALS_PAINT_DONE', sheet=ws.Name, column=h)
 
@@ -1739,6 +1740,22 @@ def _unique_final_xlsm(out_dir: Path, run_id: str) -> Path:
     stamp = dt.datetime.now().strftime('%Y%m%d-%H%M%S')
     return out_dir / f"FORGE_{VERSION.replace('.', '_').replace(' ', '_')}_{run_id}_{stamp}.xlsm"
 
+def _copy_com_helper_logs(helper_dir: Path, out_dir: Path) -> List[str]:
+    """Copy the COM helper's full checkpoint log (every stage, with error text) to the output folder."""
+    copied: List[str] = []
+    for src_name, dst_name in (('forge_com_helper_stdout.log', 'build_com_checkpoints.log'),
+                               ('forge_com_helper_stderr.log', 'build_com_stderr.log')):
+        try:
+            src = helper_dir / src_name
+            if src.exists():
+                out_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, out_dir / dst_name)
+                copied.append(str(out_dir / dst_name))
+        except Exception:
+            pass
+    return copied
+
+
 def excel_com_embed(xlsx_path: Path, input_dir: Path, out_dir: Path, run_id: str, open_after: bool=False, visible: bool=False, timeout_seconds: int=300, baseline_book: Optional[Path]=None) -> Dict[str, Any]:
     """Run Excel COM in a child process with visible checkpoint reporting.
 
@@ -1830,6 +1847,7 @@ def excel_com_embed(xlsx_path: Path, input_dir: Path, out_dir: Path, run_id: str
                         stderr = ''
                     result['helper_stdout'] = stdout[-4000:] if stdout else ''
                     result['helper_stderr'] = stderr[-4000:] if stderr else ''
+                    result['helper_logs'] = _copy_com_helper_logs(helper_dir, out_dir)
                     return result
                 time.sleep(0.75)
             proc.wait(timeout=15)
@@ -1859,6 +1877,7 @@ def excel_com_embed(xlsx_path: Path, input_dir: Path, out_dir: Path, run_id: str
                 'last_checkpoint': last_progress,
             }
         res.setdefault('last_checkpoint', last_progress)
+        res['helper_logs'] = _copy_com_helper_logs(helper_dir, out_dir)
         if not res.get('success'):
             return res
         temp_xlsm = Path(res.get('xlsm', ''))
@@ -3091,10 +3110,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A25A'
-BUILD_NAME = 'FORGE Lite V25.1 A25A - PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
+VERSION = 'V25.1 LITE A25B'
+BUILD_NAME = 'FORGE Lite V25.1 A25B - build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A25A'
+DISPLAY_VERSION = 'V25.1 A25B'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -4021,7 +4040,7 @@ def main():
     ap.add_argument('--static-only', action='store_true', help='Build the static XLSX only and never start Excel (tests, Linux). Implies --static-fallback.')
     ap.add_argument('--open-after-complete', action='store_true')
     ap.add_argument('--visible', action='store_true', help='Show Excel during COM PreBake.')
-    ap.add_argument('--com-timeout', type=int, default=300)
+    ap.add_argument('--com-timeout', type=int, default=1800, help='Seconds without a new COM checkpoint before the build is stopped (one table refresh takes ~390 s with privacy levels on).')
     args = ap.parse_args()
     integrity = _clean_build_integrity_gate()
     xlsx, metrics = build_static_workbook(args)
