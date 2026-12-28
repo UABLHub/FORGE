@@ -23,4 +23,4 @@ def test_evidence_key_m_contract():
     assert 'Text.ToBinary(_, TextEncoding.Utf8, false)' in key
     assert 'Text.Combine(encoded, ".")' in key
     assert 'parts = {fxSafeText(family), fxSafeText(plugin), fxSafeText(cve), fxSafeText(control), fxSafeText(hostIp), normalized}' in key
-    assert 'fxMakeEvidenceVariantKey([#"A25calc:family"],[#"A25calc:plugin"],[#"A25calc:cve"],[#"A25calc:control"],[#"A25calc:hostip"],[#"A25calc:output"])' in q['fxA25NormalizeRows']
+    assert 'fxMakeEvidenceVariantKey(family,plugin,cve,control,hostip,output)' in q['qry_NormalizedSource']
