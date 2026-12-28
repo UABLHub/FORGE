@@ -20,8 +20,8 @@ def test_negative_and_ambiguous_tokens_never_pass():
     assert rows[1]['ExpectedRoute'] == 'Compliance Baseline'
 
 def test_result_validation_m_contract():
-    q = _load_generator().build_pq_queries(Path('inputs'))['qry_NormalizedSource']
-    line = next(x for x in q.splitlines() if 'resultAgrees =' in x)
+    q = _load_generator().build_pq_queries(Path('inputs'))['fxA25NormalizeRows']
+    line = next(x for x in q.splitlines() if '{"A25calc:resultAgrees", each' in x)
     assert 'Text.Contains' not in line
-    assert 'List.Contains({"PASS","PASSED","SATISFIED","COMPLIANT"},rawResultUpper)' in line
+    assert 'List.Contains({"PASS","PASSED","SATISFIED","COMPLIANT"},[#"A25calc:rawResultUpper"])' in line
     assert 'List.Contains({"FAIL","FAILED","FAILURE","NONCOMPLIANT",' in line

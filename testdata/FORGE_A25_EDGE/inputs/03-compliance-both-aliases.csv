@@ -1,0 +1,6 @@
+Scanner,Scan Type,Policy Name,CAT Level,Fix Text,First Observed,Plugin ID,Rule ID,Rule Title,Severity,Compliance Result,Cross References,Host,IP Address,Plugin Output,Plugin Text
+Tenable.sc,Compliance Benchmark,Synthetic STIG,II,Apply synthetic configuration,"Jan 1, 2026 08:00:00 EST",200,V-200001,Synthetic failed check,High,FAILED,CCI-000001; CAT II,edge-comp,192.0.2.40,"COMP_OUTPUT_SENTINEL
+Result: PASSED","COMP_TEXT_SENTINEL
+Result: FAILED"
+Tenable.sc,Compliance Benchmark,Synthetic STIG,II,Apply synthetic configuration,"Jan 1, 2026 08:00:00 EST",201,V-200002,Synthetic passed check,Info,PASSED,CCI-000002; CAT II,edge-baseline,192.0.2.41,,"BASELINE_TEXT_SENTINEL
+Result: PASSED"
