@@ -19,7 +19,7 @@ Tests, in the order an operator works:
   T0  open the copy; record privacy settings, table source types, conditional formatting, rows
   T1  refresh each query in dependency order
   T2  clear every query table (select the data, press Delete), save, close, reopen, refresh in order
-  T3  Refresh All, wait for every table, and check that nothing is still refreshing
+  T3  Refresh All (a heartbeat keeps the watchdog informed while it runs); nothing may still be refreshing
   P   compare the refreshed POAM and Baseline rows with the build's *_PYTHON_REFERENCE.xlsx,
       column by column (POAMRowKey, Host (IP), Severity, CAT, DueDate, Status, Cross Reference, ...)
 
@@ -289,13 +289,48 @@ def child(cfg_path):
         privacy(wb, "after_reopen")
         refresh_in_order(wb, "T2_clear_save_reopen_refresh")
 
-        mark("REFRESH_ALL")
+        def take_snapshot(label):
+            snap = {}
+            for q, sheet in PARITY_SHEETS.items():
+                tbl = next(t for qq, _, t in ORDER if qq == q)
+                try:
+                    lo = table(wb, sheet, tbl)
+                    hdr = [str(h or "") for h in (lo.HeaderRowRange.Value[0] if lo.HeaderRowRange is not None else [])]
+                    body = lo.DataBodyRange
+                    vals = [] if body is None else body.Value
+                    if vals and not isinstance(vals[0], tuple):
+                        vals = (vals,)
+                    snap[q] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
+                except Exception as exc:
+                    snap[q] = f"ERROR {exc}"
+            report["excel_snapshot"] = snap
+            report["excel_snapshot_after"] = label
+            save_report()
+
+        mark("SNAPSHOT", test="T2")
+        take_snapshot("T2_clear_save_reopen_refresh")
+
+        # Refresh All runs synchronously (BackgroundQuery is off), so this call blocks until every
+        # table is done. A side thread keeps the progress file moving so the watchdog does not
+        # mistake a long Refresh All for a hang; --total-budget still caps it.
+        import threading
+        done = threading.Event()
         t0 = time.monotonic()
+
+        def heartbeat():
+            while not done.wait(15):
+                mark("REFRESH_ALL_RUNNING", seconds=round(time.monotonic() - t0))
+
+        mark("REFRESH_ALL")
+        hb = threading.Thread(target=heartbeat, daemon=True)
+        hb.start()
         t3 = {}
         try:
             wb.RefreshAll()
         except Exception as exc:
             t3["error"] = str(exc)
+        finally:
+            done.set()
         deadline = time.monotonic() + cfg["total_budget"]
         busy, probe_errors = [], []
         while time.monotonic() < deadline:
@@ -314,22 +349,8 @@ def child(cfg_path):
                    "probe_errors": probe_errors, "counts": counts(wb)})
         report["tests"]["T3_refresh_all"] = t3
         save_report()
-        mark("SNAPSHOT")
-        snap = {}
-        for q, sheet in PARITY_SHEETS.items():
-            tbl = next(t for qq, _, t in ORDER if qq == q)
-            try:
-                lo = table(wb, sheet, tbl)
-                hdr = [str(h or "") for h in (lo.HeaderRowRange.Value[0] if lo.HeaderRowRange is not None else [])]
-                body = lo.DataBodyRange
-                vals = [] if body is None else body.Value
-                if vals and not isinstance(vals[0], tuple):
-                    vals = (vals,)
-                snap[q] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
-            except Exception as exc:
-                snap[q] = f"ERROR {exc}"
-        report["excel_snapshot"] = snap
-        save_report()
+        mark("SNAPSHOT", test="T3")
+        take_snapshot("T3_refresh_all")
         mark("DONE")
     except Exception as exc:
         report["errors"].append(str(exc))
@@ -394,8 +415,12 @@ def verdict(rep, expected, table_budget, total_budget):
         add("T3 Refresh All completed", False, t3.get("error", "did not run"))
     parity = rep.get("parity")
     if parity is None:
-        add("Python reference found for row-by-row parity", False, "no *_PYTHON_REFERENCE.xlsx next to the workbook; pass --python-reference")
+        if not rep.get("python_reference"):
+            add("Python reference found for row-by-row parity", False, "no *_PYTHON_REFERENCE.xlsx next to the workbook; pass --python-reference")
+        else:
+            add("row-by-row parity ran", False, "reference found, but no Excel snapshot was taken (the run stopped before T2 finished)")
     else:
+        add(f"row-by-row parity measured after {rep.get('excel_snapshot_after', '?')}", True, rep.get("excel_snapshot_after", ""))
         for q, r in parity.items():
             if "error" in r:
                 add(f"parity {q}", False, r["error"])
@@ -419,7 +444,7 @@ def main():
     ap.add_argument("--expected", default="", help="the build's *_GATE_RESULT.json (found next to the workbook if omitted)")
     ap.add_argument("--python-reference", default="", help="the build's *_PYTHON_REFERENCE.xlsx (found next to the workbook if omitted)")
     ap.add_argument("--table-budget", type=int, default=180, help="max seconds per table refresh")
-    ap.add_argument("--total-budget", type=int, default=900, help="max seconds for Refresh All")
+    ap.add_argument("--total-budget", type=int, default=1800, help="max seconds for Refresh All")
     ap.add_argument("--inactivity", type=int, default=600, help="kill Excel after this many seconds with no progress")
     ap.add_argument("--macros-on", action="store_true", help="run with macros enabled (not prod-like)")
     ap.add_argument("--fast-combine", action="store_true", help="keep FastCombine as built (not prod-like)")

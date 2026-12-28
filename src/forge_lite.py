@@ -1060,6 +1060,9 @@ def apply_visuals_via_com(wb, mark=None) -> List[str]:
     return all_failures
 
 
+_CF_FALLBACK_FAILURES: List[Dict[str, Any]] = []
+
+
 def _apply_table_doctrine_com(ws, mark=None) -> None:
     if mark is None:
         mark = lambda *a, **k: None
@@ -1153,17 +1156,23 @@ def _apply_table_doctrine_com(ws, mark=None) -> None:
                     fc = cf_rng.FormatConditions.Add(Type=1, Operator=3, Formula1='="' + v + '"')
                     fc.Interior.Color = _colorref(colors[0])
                     fc.Font.Color = _colorref(colors[1])
-                allowed_expr = ','.join(f'{col_letter}2="{v}"' for v in allowed_values)
-                # Excel reads relative references in a COM-added rule from the active cell.
+                # R1C1 style: RC is the cell itself, independent of the active cell or selection.
+                allowed_expr = ','.join(f'RC="{v}"' for v in allowed_values)
+                app = ws.Application
+                prior_style = app.ReferenceStyle
                 try:
-                    ws.Activate()
-                    ws.Cells(2, col).Select()
-                except Exception as sel_exc:
-                    mark('VISUALS_CF_ANCHOR_FAILED', sheet=ws.Name, column=h, error=str(sel_exc)[:200])
-                    raise
-                fb = cf_rng.FormatConditions.Add(Type=2, Formula1=f'=AND({col_letter}2<>"",NOT(OR({allowed_expr})))')
-                fb.Interior.Color = _colorref(0xFFF2CC)
-                fb.Font.Color = _colorref(0x7F6000)
+                    app.ReferenceStyle = -4150
+                    fb = cf_rng.FormatConditions.Add(Type=2, Formula1=f'=AND(RC<>"",NOT(OR({allowed_expr})))')
+                    fb.Interior.Color = _colorref(0xFFF2CC)
+                    fb.Font.Color = _colorref(0x7F6000)
+                except Exception as fb_exc:
+                    _CF_FALLBACK_FAILURES.append({'sheet': ws.Name, 'column': h, 'error': str(fb_exc)[:200]})
+                    mark('VISUALS_CF_FALLBACK_FAILED', sheet=ws.Name, column=h, error=str(fb_exc)[:200])
+                finally:
+                    try:
+                        app.ReferenceStyle = prior_style
+                    except Exception:
+                        pass
             except Exception as exc:
                 mark('VISUALS_CF_FAILED', sheet=ws.Name, column=h, error=str(exc)[:200])
             mark('VISUALS_PAINT_DONE', sheet=ws.Name, column=h)
@@ -1596,6 +1605,7 @@ def _excel_com_embed_inline(xlsx_path: Path, input_dir: Path, open_after: bool=F
             'native_pq_package_gate': native_pq_gate,
             'xlsm_firewall_enabled': datamashup_firewall_enabled(xlsm_path),
             'release_package': release_package_check(release_path),
+            'cf_fallback_failures': list(_CF_FALLBACK_FAILURES),
         })
         mark('NATIVE_PACKAGE_PASS', xlsm=str(xlsm_path))
         return result
@@ -3023,10 +3033,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A22'
-BUILD_NAME = 'FORGE Lite V25.1 A20 - Track A on rc87: --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
+VERSION = 'V25.1 LITE A23'
+BUILD_NAME = 'FORGE Lite V25.1 A23 - Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A22'
+DISPLAY_VERSION = 'V25.1 A23'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3873,7 +3883,7 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["shipped_workbook_privacy_levels_on"] = "wb.Queries.FastCombine = False" in inspect.getsource(_excel_com_embed_inline)
     checks["macro_free_prod_release_saved"] = "FileFormat=51" in inspect.getsource(_excel_com_embed_inline)
     checks["date_columns_formatted_in_build"] = "NumberFormat = 'yyyy-mm-dd'" in inspect.getsource(_apply_table_doctrine_com)
-    checks["cf_fallback_anchored_on_first_data_cell"] = "ws.Cells(2, col).Select()" in _vis_src
+    checks["cf_fallback_independent_of_active_cell"] = "app.ReferenceStyle = -4150" in _vis_src and ".Select()" not in _vis_src
     raw_q = q.get("qry_RawSource", "")
     checks["rawsource_firewall_safe"] = "Folder.Files(InputFolder)" in raw_q and "qry_Parameters" not in raw_q and "Excel.CurrentWorkbook" not in raw_q
     com_src = inspect.getsource(_excel_com_embed_inline)

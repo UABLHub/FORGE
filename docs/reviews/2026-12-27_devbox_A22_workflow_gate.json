@@ -1,0 +1,632 @@
+{
+  "tests": {
+    "T0_counts_as_opened": {
+      "qry_RawSource": 10923,
+      "qry_NormalizedSource": 10923,
+      "qry_NeedsClassification": 0,
+      "qry_VulnerabilityPOAM": 560,
+      "qry_CompliancePOAM": 123,
+      "qry_ApplicationPOAM": 0,
+      "qry_ComplianceBaseline": 97,
+      "qry_RouteReconciliation": 10923
+    },
+    "conditional_formatting": {
+      "Vulnerability POAM!Severity": {
+        "count": 6,
+        "formulas": [
+          "=\"Critical\"",
+          "=\"High\"",
+          "=\"Medium\"",
+          "=\"Low\"",
+          "=\"Info\"",
+          "=\"Unknown\""
+        ]
+      },
+      "Vulnerability POAM!Status": {
+        "count": 4,
+        "formulas": [
+          "=\"Open (New)\"",
+          "=\"Open\"",
+          "=\"In Progress\"",
+          "=\"Closed\""
+        ]
+      },
+      "Vulnerability POAM!SLAStatus": {
+        "count": 6,
+        "formulas": [
+          "=\"OVERDUE\"",
+          "=\"Due Soon\"",
+          "=\"Near Due\"",
+          "=\"On Track\"",
+          "=\"No Due Date\"",
+          "=\"Closed\""
+        ]
+      },
+      "Compliance POAM!Severity": {
+        "count": 6,
+        "formulas": [
+          "=\"Critical\"",
+          "=\"High\"",
+          "=\"Medium\"",
+          "=\"Low\"",
+          "=\"Info\"",
+          "=\"Unknown\""
+        ]
+      },
+      "Compliance POAM!CAT": {
+        "count": 4,
+        "formulas": [
+          "=\"CAT I\"",
+          "=\"CAT II\"",
+          "=\"CAT III\"",
+          "=\"Unknown\""
+        ]
+      },
+      "Compliance POAM!Status": {
+        "count": 4,
+        "formulas": [
+          "=\"Open (New)\"",
+          "=\"Open\"",
+          "=\"In Progress\"",
+          "=\"Closed\""
+        ]
+      },
+      "Compliance POAM!SLAStatus": {
+        "count": 6,
+        "formulas": [
+          "=\"OVERDUE\"",
+          "=\"Due Soon\"",
+          "=\"Near Due\"",
+          "=\"On Track\"",
+          "=\"No Due Date\"",
+          "=\"Closed\""
+        ]
+      },
+      "Application POAM!Severity": {
+        "count": 6,
+        "formulas": [
+          "=\"Critical\"",
+          "=\"High\"",
+          "=\"Medium\"",
+          "=\"Low\"",
+          "=\"Info\"",
+          "=\"Unknown\""
+        ]
+      },
+      "Application POAM!Status": {
+        "count": 4,
+        "formulas": [
+          "=\"Open (New)\"",
+          "=\"Open\"",
+          "=\"In Progress\"",
+          "=\"Closed\""
+        ]
+      },
+      "Application POAM!SLAStatus": {
+        "count": 6,
+        "formulas": [
+          "=\"OVERDUE\"",
+          "=\"Due Soon\"",
+          "=\"Near Due\"",
+          "=\"On Track\"",
+          "=\"No Due Date\"",
+          "=\"Closed\""
+        ]
+      },
+      "Compliance Baseline!Severity": {
+        "count": 6,
+        "formulas": [
+          "=\"Critical\"",
+          "=\"High\"",
+          "=\"Medium\"",
+          "=\"Low\"",
+          "=\"Info\"",
+          "=\"Unknown\""
+        ]
+      },
+      "Compliance Baseline!CAT": {
+        "count": 4,
+        "formulas": [
+          "=\"CAT I\"",
+          "=\"CAT II\"",
+          "=\"CAT III\"",
+          "=\"Unknown\""
+        ]
+      },
+      "Compliance Baseline!Status": {
+        "count": 4,
+        "formulas": [
+          "=\"Open (New)\"",
+          "=\"Open\"",
+          "=\"In Progress\"",
+          "=\"Closed\""
+        ]
+      }
+    },
+    "T1_refresh_in_order": [
+      {
+        "query": "qry_RawSource",
+        "seconds": 7.6,
+        "rows": 10923,
+        "error": ""
+      },
+      {
+        "query": "qry_NormalizedSource",
+        "seconds": 389.1,
+        "rows": 10923,
+        "error": ""
+      },
+      {
+        "query": "qry_NeedsClassification",
+        "seconds": 48.0,
+        "rows": 0,
+        "error": ""
+      },
+      {
+        "query": "qry_VulnerabilityPOAM",
+        "seconds": 201.6,
+        "rows": 560,
+        "error": ""
+      },
+      {
+        "query": "qry_CompliancePOAM",
+        "seconds": 91.9,
+        "rows": 123,
+        "error": ""
+      },
+      {
+        "query": "qry_ApplicationPOAM",
+        "seconds": 51.9,
+        "rows": 0,
+        "error": ""
+      },
+      {
+        "query": "qry_ComplianceBaseline",
+        "seconds": 90.2,
+        "rows": 97,
+        "error": ""
+      },
+      {
+        "query": "qry_RouteReconciliation",
+        "seconds": 277.9,
+        "rows": 10923,
+        "error": ""
+      }
+    ],
+    "T2_counts_after_clear": {
+      "qry_RawSource": 0,
+      "qry_NormalizedSource": 0,
+      "qry_NeedsClassification": 0,
+      "qry_VulnerabilityPOAM": 0,
+      "qry_CompliancePOAM": 0,
+      "qry_ApplicationPOAM": 0,
+      "qry_ComplianceBaseline": 0,
+      "qry_RouteReconciliation": 0
+    },
+    "T2_clear_save_reopen_refresh": [
+      {
+        "query": "qry_RawSource",
+        "seconds": 8.5,
+        "rows": 10923,
+        "error": ""
+      },
+      {
+        "query": "qry_NormalizedSource",
+        "seconds": 390.4,
+        "rows": 10923,
+        "error": ""
+      },
+      {
+        "query": "qry_NeedsClassification",
+        "seconds": 43.4,
+        "rows": 0,
+        "error": ""
+      },
+      {
+        "query": "qry_VulnerabilityPOAM",
+        "seconds": 197.1,
+        "rows": 560,
+        "error": ""
+      },
+      {
+        "query": "qry_CompliancePOAM",
+        "seconds": 91.5,
+        "rows": 123,
+        "error": ""
+      },
+      {
+        "query": "qry_ApplicationPOAM",
+        "seconds": 60.6,
+        "rows": 0,
+        "error": ""
+      },
+      {
+        "query": "qry_ComplianceBaseline",
+        "seconds": 91.0,
+        "rows": 97,
+        "error": ""
+      },
+      {
+        "query": "qry_RouteReconciliation",
+        "seconds": 301.4,
+        "rows": 10923,
+        "error": ""
+      }
+    ]
+  },
+  "errors": [
+    "STALLED (no progress for 600s) at {\"stage\": \"REFRESH_ALL\", \"t\": 1798430564.8902056}"
+  ],
+  "environment": {
+    "excel_pid": 8612,
+    "macros": "disabled (prod-like)",
+    "excel_version": "16.0",
+    "fast_combine_as_built": false,
+    "fast_combine_under_test": false,
+    "list_object_source_types": {
+      "qry_RawSource": 3,
+      "qry_NormalizedSource": 3,
+      "qry_NeedsClassification": 3,
+      "qry_VulnerabilityPOAM": 3,
+      "qry_CompliancePOAM": 3,
+      "qry_ApplicationPOAM": 3,
+      "qry_ComplianceBaseline": 3,
+      "qry_RouteReconciliation": 3
+    },
+    "fast_combine_after_reopen": false
+  },
+  "expected_source": "C:\\ACAS\\Reports\\A22_R01_20261227_220227\\FORGE_V25_1_LITE_A22_R01_GATE_RESULT.json",
+  "expected_counts": {
+    "qry_RawSource": 10923,
+    "qry_NormalizedSource": 10923,
+    "qry_VulnerabilityPOAM": 560,
+    "qry_CompliancePOAM": 123,
+    "qry_ApplicationPOAM": 0,
+    "qry_ComplianceBaseline": 97
+  },
+  "python_reference": "C:\\ACAS\\Reports\\A22_R01_20261227_220227\\FORGE_V25_1_LITE_A22_R01_PYTHON_REFERENCE.xlsx",
+  "checks": [
+    {
+      "check": "expected counts come from the Python build",
+      "pass": true,
+      "detail": "C:\\ACAS\\Reports\\A22_R01_20261227_220227\\FORGE_V25_1_LITE_A22_R01_GATE_RESULT.json"
+    },
+    {
+      "check": "macros disabled as in prod",
+      "pass": true,
+      "detail": "disabled (prod-like)"
+    },
+    {
+      "check": "privacy levels enforced (FastCombine off)",
+      "pass": true,
+      "detail": "False"
+    },
+    {
+      "check": "T1_refresh_in_order completed all 8 tables",
+      "pass": true,
+      "detail": "8 of 8"
+    },
+    {
+      "check": "T1_refresh_in_order qry_RawSource no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T1_refresh_in_order qry_RawSource under 180s",
+      "pass": true,
+      "detail": "7.6s"
+    },
+    {
+      "check": "T1_refresh_in_order qry_RawSource rows equal Python build",
+      "pass": true,
+      "detail": "10923 vs 10923"
+    },
+    {
+      "check": "T1_refresh_in_order qry_NormalizedSource no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T1_refresh_in_order qry_NormalizedSource under 180s",
+      "pass": false,
+      "detail": "389.1s"
+    },
+    {
+      "check": "T1_refresh_in_order qry_NormalizedSource rows equal Python build",
+      "pass": true,
+      "detail": "10923 vs 10923"
+    },
+    {
+      "check": "T1_refresh_in_order qry_NeedsClassification no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T1_refresh_in_order qry_NeedsClassification under 180s",
+      "pass": true,
+      "detail": "48.0s"
+    },
+    {
+      "check": "T1_refresh_in_order qry_VulnerabilityPOAM no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T1_refresh_in_order qry_VulnerabilityPOAM under 180s",
+      "pass": false,
+      "detail": "201.6s"
+    },
+    {
+      "check": "T1_refresh_in_order qry_VulnerabilityPOAM rows equal Python build",
+      "pass": true,
+      "detail": "560 vs 560"
+    },
+    {
+      "check": "T1_refresh_in_order qry_CompliancePOAM no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T1_refresh_in_order qry_CompliancePOAM under 180s",
+      "pass": true,
+      "detail": "91.9s"
+    },
+    {
+      "check": "T1_refresh_in_order qry_CompliancePOAM rows equal Python build",
+      "pass": true,
+      "detail": "123 vs 123"
+    },
+    {
+      "check": "T1_refresh_in_order qry_ApplicationPOAM no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T1_refresh_in_order qry_ApplicationPOAM under 180s",
+      "pass": true,
+      "detail": "51.9s"
+    },
+    {
+      "check": "T1_refresh_in_order qry_ApplicationPOAM rows equal Python build",
+      "pass": true,
+      "detail": "0 vs 0"
+    },
+    {
+      "check": "T1_refresh_in_order qry_ComplianceBaseline no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T1_refresh_in_order qry_ComplianceBaseline under 180s",
+      "pass": true,
+      "detail": "90.2s"
+    },
+    {
+      "check": "T1_refresh_in_order qry_ComplianceBaseline rows equal Python build",
+      "pass": true,
+      "detail": "97 vs 97"
+    },
+    {
+      "check": "T1_refresh_in_order qry_RouteReconciliation no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T1_refresh_in_order qry_RouteReconciliation under 180s",
+      "pass": false,
+      "detail": "277.9s"
+    },
+    {
+      "check": "T1_refresh_in_order Compliance POAM non-empty",
+      "pass": true,
+      "detail": "123"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh completed all 8 tables",
+      "pass": true,
+      "detail": "8 of 8"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_RawSource no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_RawSource under 180s",
+      "pass": true,
+      "detail": "8.5s"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_RawSource rows equal Python build",
+      "pass": true,
+      "detail": "10923 vs 10923"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_NormalizedSource no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_NormalizedSource under 180s",
+      "pass": false,
+      "detail": "390.4s"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_NormalizedSource rows equal Python build",
+      "pass": true,
+      "detail": "10923 vs 10923"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_NeedsClassification no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_NeedsClassification under 180s",
+      "pass": true,
+      "detail": "43.4s"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_VulnerabilityPOAM no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_VulnerabilityPOAM under 180s",
+      "pass": false,
+      "detail": "197.1s"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_VulnerabilityPOAM rows equal Python build",
+      "pass": true,
+      "detail": "560 vs 560"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_CompliancePOAM no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_CompliancePOAM under 180s",
+      "pass": true,
+      "detail": "91.5s"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_CompliancePOAM rows equal Python build",
+      "pass": true,
+      "detail": "123 vs 123"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_ApplicationPOAM no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_ApplicationPOAM under 180s",
+      "pass": true,
+      "detail": "60.6s"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_ApplicationPOAM rows equal Python build",
+      "pass": true,
+      "detail": "0 vs 0"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_ComplianceBaseline no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_ComplianceBaseline under 180s",
+      "pass": true,
+      "detail": "91.0s"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_ComplianceBaseline rows equal Python build",
+      "pass": true,
+      "detail": "97 vs 97"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_RouteReconciliation no error",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh qry_RouteReconciliation under 180s",
+      "pass": false,
+      "detail": "301.4s"
+    },
+    {
+      "check": "T2_clear_save_reopen_refresh Compliance POAM non-empty",
+      "pass": true,
+      "detail": "123"
+    },
+    {
+      "check": "Clear leaves no data in query tables",
+      "pass": true,
+      "detail": "{\"qry_RawSource\": 0, \"qry_NormalizedSource\": 0, \"qry_NeedsClassification\": 0, \"qry_VulnerabilityPOAM\": 0, \"qry_CompliancePOAM\": 0, \"qry_ApplicationPOAM\": 0, \"qry_ComplianceBaseline\": 0, \"qry_RouteReconciliation\": 0}"
+    },
+    {
+      "check": "T3 Refresh All completed",
+      "pass": false,
+      "detail": "did not run"
+    },
+    {
+      "check": "Python reference found for row-by-row parity",
+      "pass": false,
+      "detail": "no *_PYTHON_REFERENCE.xlsx next to the workbook; pass --python-reference"
+    },
+    {
+      "check": "conditional formatting on Vulnerability POAM!Severity",
+      "pass": true,
+      "detail": "{\"count\": 6, \"formulas\": [\"=\\\"Critical\\\"\", \"=\\\"High\\\"\", \"=\\\"Medium\\\"\", \"=\\\"Low\\\"\", \"=\\\"Info\\\"\", \"=\\\"Unknown\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Vulnerability POAM!Status",
+      "pass": true,
+      "detail": "{\"count\": 4, \"formulas\": [\"=\\\"Open (New)\\\"\", \"=\\\"Open\\\"\", \"=\\\"In Progress\\\"\", \"=\\\"Closed\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Vulnerability POAM!SLAStatus",
+      "pass": true,
+      "detail": "{\"count\": 6, \"formulas\": [\"=\\\"OVERDUE\\\"\", \"=\\\"Due Soon\\\"\", \"=\\\"Near Due\\\"\", \"=\\\"On Track\\\"\", \"=\\\"No Due Date\\\"\", \"=\\\"Closed\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Compliance POAM!Severity",
+      "pass": true,
+      "detail": "{\"count\": 6, \"formulas\": [\"=\\\"Critical\\\"\", \"=\\\"High\\\"\", \"=\\\"Medium\\\"\", \"=\\\"Low\\\"\", \"=\\\"Info\\\"\", \"=\\\"Unknown\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Compliance POAM!CAT",
+      "pass": true,
+      "detail": "{\"count\": 4, \"formulas\": [\"=\\\"CAT I\\\"\", \"=\\\"CAT II\\\"\", \"=\\\"CAT III\\\"\", \"=\\\"Unknown\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Compliance POAM!Status",
+      "pass": true,
+      "detail": "{\"count\": 4, \"formulas\": [\"=\\\"Open (New)\\\"\", \"=\\\"Open\\\"\", \"=\\\"In Progress\\\"\", \"=\\\"Closed\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Compliance POAM!SLAStatus",
+      "pass": true,
+      "detail": "{\"count\": 6, \"formulas\": [\"=\\\"OVERDUE\\\"\", \"=\\\"Due Soon\\\"\", \"=\\\"Near Due\\\"\", \"=\\\"On Track\\\"\", \"=\\\"No Due Date\\\"\", \"=\\\"Closed\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Application POAM!Severity",
+      "pass": true,
+      "detail": "{\"count\": 6, \"formulas\": [\"=\\\"Critical\\\"\", \"=\\\"High\\\"\", \"=\\\"Medium\\\"\", \"=\\\"Low\\\"\", \"=\\\"Info\\\"\", \"=\\\"Unknown\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Application POAM!Status",
+      "pass": true,
+      "detail": "{\"count\": 4, \"formulas\": [\"=\\\"Open (New)\\\"\", \"=\\\"Open\\\"\", \"=\\\"In Progress\\\"\", \"=\\\"Closed\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Application POAM!SLAStatus",
+      "pass": true,
+      "detail": "{\"count\": 6, \"formulas\": [\"=\\\"OVERDUE\\\"\", \"=\\\"Due Soon\\\"\", \"=\\\"Near Due\\\"\", \"=\\\"On Track\\\"\", \"=\\\"No Due Date\\\"\", \"=\\\"Closed\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Compliance Baseline!Severity",
+      "pass": true,
+      "detail": "{\"count\": 6, \"formulas\": [\"=\\\"Critical\\\"\", \"=\\\"High\\\"\", \"=\\\"Medium\\\"\", \"=\\\"Low\\\"\", \"=\\\"Info\\\"\", \"=\\\"Unknown\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Compliance Baseline!CAT",
+      "pass": true,
+      "detail": "{\"count\": 4, \"formulas\": [\"=\\\"CAT I\\\"\", \"=\\\"CAT II\\\"\", \"=\\\"CAT III\\\"\", \"=\\\"Unknown\\\"\"]}"
+    },
+    {
+      "check": "conditional formatting on Compliance Baseline!Status",
+      "pass": true,
+      "detail": "{\"count\": 4, \"formulas\": [\"=\\\"Open (New)\\\"\", \"=\\\"Open\\\"\", \"=\\\"In Progress\\\"\", \"=\\\"Closed\\\"\"]}"
+    },
+    {
+      "check": "no script error",
+      "pass": false,
+      "detail": "STALLED (no progress for 600s) at {\"stage\": \"REFRESH_ALL\", \"t\": 1798430564.8902056}"
+    }
+  ],
+  "verdict": "FAIL",
+  "workbook": "C:\\ACAS\\Reports\\A22_R01_20261227_220227\\FORGE_V25_1_LITE_A22_R01_PROD.xlsx"
+}
