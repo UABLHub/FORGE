@@ -290,8 +290,11 @@ def test_cross_reference_aliases_and_seed_upgrade(tmp_path):
         assert seed["CAT Source Value"] == "I"
         assert not seed["Cross Reference"]
     q = g.build_pq_queries(tmp_path)
-    assert 'crossRef = fxFirstField(r,{"Cross References","CrossReferences","References","Reference","STIG Reference"})' in q["qry_NormalizedSource"]
-    assert '#"CAT Source Value"=catSourceValue, #"Cross Reference"=crossRef' in q["qry_NormalizedSource"]
+    normal = q["fxA25NormalizeRows"]
+    assert 'Active_alias45 = Active({"Cross References","CrossReferences","References","Reference","STIG Reference"})' in normal
+    assert '{"A25calc:crossRef", each [#"A25calc:alias45"]' in normal
+    assert '{"CAT Source Value", each [#"A25calc:catSourceValue"]' in normal
+    assert '{"Cross Reference", each [#"A25calc:crossRef"]' in normal
     for key in ("qry_CompliancePOAM", "qry_ComplianceBaseline", "qry_BaselineSeed"):
         assert '"CAT Source Value","Cross Reference"' in q[key]
     assert 'Table.HasColumns(Seed0,"CAT Source Value")' in q["qry_BaselineSeed"]
@@ -441,9 +444,11 @@ def test_scanner_result_parsing_and_conflict_survives_grouping():
     merged = g.merge_baseline_rows([prior], [current])[0]
     assert (merged["Scanner Result"], merged["Scanner Result Validation"]) == ("PASSED","PASS")
     q = g.build_pq_queries(Path("."))
-    assert 'fxScannerResult(fxFirstField(r,{"Plugin Text","Plugin Output"}))' in q["qry_NormalizedSource"]
-    assert 'scannerValidation="CONFLICT"' in q["qry_NormalizedSource"]
-    assert 'expected = if family="Compliance" then (if complianceResult="Passed" and resultValidation<>"CONFLICT"' in q["qry_NormalizedSource"]
+    normal = q["fxA25NormalizeRows"]
+    assert 'Active_alias52 = Active({"Plugin Text","Plugin Output"})' in normal
+    assert 'fxScannerResult([#"A25calc:alias52"])' in normal
+    assert '[#"A25calc:scannerValidation"]="CONFLICT"' in normal
+    assert '{"A25calc:expected", each if [#"A25calc:family"]="Compliance" then (if [#"A25calc:complianceResult"]="Passed" and [#"A25calc:resultValidation"]<>"CONFLICT"' in normal
     for name in ("qry_CompliancePOAM","qry_ComplianceBaseline","qry_BaselineSeed"):
         assert '"Scanner Result","Scanner Result Validation"' in q[name]
 
@@ -469,7 +474,6 @@ def test_sc_compliance_unknown_cat_has_no_due_date(tmp_path):
     r = s["Compliance POAM"][0]
     assert r["CAT"] in ("Unknown", "", None)
     assert r["DueDate"] in ("", None)
-
 
 def test_sc_first_discovered_date_gives_due_date(tmp_path):
     """Security Center writes 'Jan 1, 2026 08:00:00 EST' (a24b). A High vulnerability is due 21 days later."""

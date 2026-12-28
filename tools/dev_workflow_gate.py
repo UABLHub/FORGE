@@ -34,6 +34,7 @@ only the Excel process this script started, never one you opened yourself.
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -85,13 +86,35 @@ def norm_value(col, v):
     return t
 
 
-def parity_rows(header, rows, cols):
+def exact_value(col, v):
+    """A25: preserve textual content and list order; normalize only Excel value types.
+
+    Empty cell vs empty string, integral COM doubles, and native/date-string dates
+    are representation differences. Never trim, split, sort or truncate evidence.
+    """
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    t = str(v)
+    if col in DATE_COLUMNS:
+        # Excel date-only cells may round-trip as a midnight COM datetime.
+        # Reject extra prose/non-midnight time instead of blindly truncating.
+        date = re.fullmatch(r"(\d{4}-\d{2}-\d{2})(?:[ T]00:00:00(?:\.0+)?(?:Z|[+-]00:00)?)?", t)
+        if date:
+            return date.group(1)
+    return t
+
+
+def parity_rows(header, rows, cols, exact=False):
     idx = [header.index(c) for c in cols]
-    return sorted(tuple(norm_value(c, r[i]) for c, i in zip(cols, idx)) for r in rows if any(v not in (None, "") for v in r))
+    normalize = exact_value if exact else norm_value
+    return [tuple(normalize(c, r[i]) for c, i in zip(cols, idx))
+            for r in rows if any(v not in (None, "") for v in r)]
 
 
-def compare_parity(excel_snap, reference_path):
-    """Compare every stable reference column, preserving schema and row multiplicity."""
+def compare_parity(excel_snap, reference_path, exact=False):
+    """Compare all stable reference columns. A25 exact mode also requires POAM row order."""
     import collections
     import openpyxl
     out = {}
@@ -115,14 +138,19 @@ def compare_parity(excel_snap, reference_path):
             if not cols:
                 out[q] = {"error": "no stable columns to compare"}
                 continue
-            a = collections.Counter(parity_rows(ref_hdr, ref[1:], cols))
-            b = collections.Counter(parity_rows(excel_hdr, snap["rows"], cols))
+            python_rows = parity_rows(ref_hdr, ref[1:], cols, exact)
+            excel_rows = parity_rows(excel_hdr, snap["rows"], cols, exact)
+            a = collections.Counter(python_rows)
+            b = collections.Counter(excel_rows)
             only_py, only_pq = list((a - b).elements()), list((b - a).elements())
             out[q] = {"columns": cols, "missing_in_excel": missing_in_excel, "extra_in_excel": extra_in_excel,
                       "python_rows": sum(a.values()), "power_query_rows": sum(b.values()),
                       "only_python": len(only_py), "only_power_query": len(only_pq),
                       "sample_only_python": [dict(zip(cols, r)) for r in only_py[:3]],
-                      "sample_only_power_query": [dict(zip(cols, r)) for r in only_pq[:3]]}
+                      "sample_only_power_query": [dict(zip(cols, r)) for r in only_pq[:3]],
+                      "exact_text": exact, "schema_order_match": ref_hdr == excel_hdr,
+                      # Baseline is a ledger without POAM IDs, so compare its row multiset.
+                      "poam_order_match": (python_rows == excel_rows) if "POAM ID" in ref_hdr else True}
     finally:
         wb.close()
     return out
@@ -162,6 +190,11 @@ def find_expected(src: Path, explicit: str):
     return exp, str(path)
 
 
+def lite_patch_version(gate):
+    match = re.fullmatch(r"V25\.1 LITE A(\d+)[A-Z]*", str(gate.get("version", "")))
+    return int(match.group(1)) if match else None
+
+
 def load_plan(expected_src):
     """Fail closed: use the build manifest, never infer a plan from missing Excel tables."""
     if not expected_src:
@@ -170,7 +203,7 @@ def load_plan(expected_src):
     metrics = gate.get("metrics", {})
     declared = metrics.get("loaded_query_outputs")
     retired = metrics.get("connection_only_queries")
-    if declared is None and retired is None and gate.get("version") != "V25.1 LITE A24":
+    if declared is None and retired is None and (lite_patch_version(gate) or 0) < 24:
         return ORDER, []
     if (declared != {q: [s, t] for q, s, t in A24_ORDER}
             or retired != {q: [s, t] for q, s, t in CONNECTION_ONLY}):
@@ -499,6 +532,8 @@ def verdict(rep, expected, table_budget, total_budget, order=ORDER, retired=(), 
                 add(f"T3 {q} rows equal Python build", n == exp, f"{n} vs {exp}")
     else:
         add("T3 Refresh All completed", False, t3.get("error", "did not run"))
+    exact_text = rep.get("parity_mode") == "exact_stable_cells"
+
     def check_parity(parity, label):
         if parity is None:
             add("Python reference found for row-by-row parity" if not rep.get("python_reference") else f"row-by-row parity ran after {label}", False,
@@ -511,6 +546,10 @@ def verdict(rep, expected, table_budget, total_budget, order=ORDER, retired=(), 
                 continue
             add(f"parity {q} has every Python column ({label})", not r.get("missing_in_excel") and not r.get("extra_in_excel"),
                 json.dumps({"missing": r.get("missing_in_excel", []), "extra": r.get("extra_in_excel", [])}))
+            if exact_text:
+                add(f"parity {q} exact stable-cell comparison ({label})", r.get("exact_text") is True)
+                add(f"parity {q} column order matches Python ({label})", r.get("schema_order_match") is True)
+                add(f"parity {q} POAM row order matches Python ({label})", r.get("poam_order_match") is True)
             add(f"parity {q} rows match Python ({label})", r["only_python"] == 0 and r["only_power_query"] == 0,
                 f"only in Python {r['only_python']}, only in Power Query {r['only_power_query']}; e.g. {json.dumps(r['sample_only_python'][:1] + r['sample_only_power_query'][:1])[:300]}")
     if strict_phase:
@@ -544,6 +583,12 @@ def main():
     copy = src.with_name(src.stem + "_WORKFLOW_TEST" + src.suffix)
     expected, expected_src = find_expected(src, a.expected)
     order, retired = load_plan(expected_src)
+    expected_gate = json.loads(Path(expected_src).read_text(encoding="utf-8"))
+    exact_text = (lite_patch_version(expected_gate) or 0) >= 25
+    # Protect against accidentally pairing an A25 filename with an older gate.
+    workbook_version = re.search(r"_LITE_A(\d+)([A-Z]*)_", src.stem)
+    if workbook_version and int(workbook_version.group(1)) >= 25 and expected_gate.get("version") != "V25.1 LITE A" + workbook_version.group(1) + workbook_version.group(2):
+        raise ValueError("A25 or later workbook requires its matching build manifest and exact parity mode.")
     shutil.copy2(src, copy)
     if expected is not None:
         expected = {q: n for q, n in expected.items() if q in {item[0] for item in order}}
@@ -591,10 +636,11 @@ def main():
     ref = find_reference(src, a.python_reference)
     rep["python_reference"] = ref
     rep["parity_by_phase"] = {}
+    rep["parity_mode"] = "exact_stable_cells" if exact_text else "legacy_normalized_cells"
     if ref:
         for label, snapshot in rep.get("excel_snapshots", {}).items():
             try:
-                rep["parity_by_phase"][label] = compare_parity(snapshot, ref)
+                rep["parity_by_phase"][label] = compare_parity(snapshot, ref, exact=exact_text)
             except Exception as exc:
                 rep["parity_by_phase"][label] = {"all": {"error": f"parity compare failed: {exc}"}}
     rep.pop("excel_snapshots", None)
@@ -631,7 +677,7 @@ def main():
         lines.append("")
     t3 = rep["tests"].get("T3_refresh_all", {})
     lines += ["## T3 Refresh All", "", f"{t3.get('seconds')}s; still refreshing: {t3.get('still_refreshing')}; counts: {json.dumps(t3.get('counts'))}", ""]
-    lines += ["## Python vs Power Query parity", "", f"Reference: {rep.get('python_reference')}", "",
+    lines += ["## Python vs Power Query parity", "", f"Reference: {rep.get('python_reference')}", f"Mode: {rep.get('parity_mode')}", "",
               "| Table | Python rows | Power Query rows | Only in Python | Only in Power Query |", "| --- | --- | --- | --- | --- |"]
     for label in PHASES:
         for q, r in rep["parity_by_phase"].get(label, {}).items():

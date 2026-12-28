@@ -25,8 +25,8 @@ def test_queries_still_exist_without_worksheet_loads(tmp_path):
     assert g.LITE_CONNECTION_ONLY_OUTPUTS == {q: (s, t) for q, s, t in gate.CONNECTION_ONLY}
     queries = g.build_pq_queries(tmp_path)
     assert set(g.LITE_CONNECTION_ONLY_OUTPUTS) <= queries.keys()
-    assert 'qry_NormalizedSource' in queries['qry_VulnerabilityPOAM']
-    assert 'qry_NormalizedSource' in queries['qry_CompliancePOAM']
+    assert 'fxA25NormalizeRows(qry_RawSource, "Vulnerability POAM", true)' in queries['qry_VulnerabilityPOAM']
+    assert 'fxA25NormalizeRows(qry_RawSource, "Compliance POAM", true)' in queries['qry_CompliancePOAM']
     for formula in queries.values():
         assert 'Name="tblNormalizedSource"' not in formula
         assert 'Name="tblRouteReconciliation"' not in formula
@@ -37,7 +37,7 @@ def test_static_reference_and_manifest(tmp_path):
     run_build(tmp_path, comp_rows=[comp('900001', 'High', 'FAILED')])
     result_path = next((tmp_path / 'out').glob('*_GATE_RESULT.json'))
     result = json.loads(result_path.read_text())
-    assert result['version'].startswith('V25.1 LITE A2')
+    assert result['version'] == 'V25.1 LITE A25'
     assert gate.load_plan(result_path) == (gate.A24_ORDER, gate.CONNECTION_ONLY)
     assert result['metrics']['compliance_poam'] == 1
     import openpyxl

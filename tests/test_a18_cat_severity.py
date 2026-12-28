@@ -24,5 +24,8 @@ def test_cat_severity_m_contract():
     assert 'Text.Contains(c,' not in q['fxNormalizeSeverity']
     assert 'else if Sev' not in q['fxNormalizeCAT']
     assert 'FullRowFallback' not in q['fxExtractCAT']
-    assert 'catInfo = fxExtractCAT(r)' in q['qry_NormalizedSource']
-    assert 'sev = fxNormalizeSeverity(sev0)' in q['qry_NormalizedSource']
+    body = q['fxA25NormalizeRows']
+    cat = next(line for line in body.splitlines() if '{"A25calc:catInfo", each CATFromValues' in line)
+    assert '[#"A25raw:Severity"]' not in cat and '[#"A25calc:sev"]' not in cat
+    assert '{"STIG Severity",[#"A25raw:STIG Severity"]}' in cat and '{"Cross References",[#"A25raw:Cross References"]}' in cat
+    assert '{"A25calc:sev", each fxNormalizeSeverity([#"A25calc:sev0"])' in body
