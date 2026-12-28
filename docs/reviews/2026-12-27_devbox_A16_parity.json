@@ -1,0 +1,327 @@
+{
+ "qry_VulnerabilityPOAM": {
+  "columns": [
+   "POAMRowKey",
+   "FindingKey",
+   "Plugin ID",
+   "Host (IP)",
+   "Severity",
+   "DueDate",
+   "Status",
+   "EvidenceVariantKeyList"
+  ],
+  "missing_in_excel": [],
+  "python_rows": 560,
+  "power_query_rows": 560,
+  "only_python": 560,
+  "only_power_query": 560,
+  "sample_only_python": [
+   {
+    "POAMRowKey": "Vulnerability|100001|CVE-2026-10000|Critical|Synthetic vulnerability plugin 100001|POAM|DETECTED VULNERABLE COMPONENT FOR PLUGIN 100001; INSTALLED VERSION 1.0.0; VENDOR FIX AVAILABLE.",
+    "FindingKey": "Vulnerability|100001|CVE-2026-10000|Critical|Synthetic vulnerability plugin 100001",
+    "Plugin ID": "100001",
+    "Host (IP)": "prod-mirror-host-001 (10.60.0.2); prod-mirror-host-013 (10.60.0.14); prod-mirror-host-033 (10.60.0.34); prod-mirror-host-053 (10.60.0.54); prod-mirror-host-137 (10.60.0.138); prod-mirror-host-157 (10.60.0.158); prod-mirror-host-193 (10.60.0.194); prod-mirror-host-281 (10.60.1.28); prod-mirror-host-293 (10.60.1.40); prod-mirror-host-329 (10.60.1.76); prod-mirror-host-417 (10.60.1.164)",
+    "Severity": "Critical",
+    "DueDate": "2026-07-22",
+    "Status": "Open (New)",
+    "EvidenceVariantKeyList": "0f0f82d8ab9ec4d5; 28fdbcc3c1be1f38; 2a640286bd80a54c; 2db718be88aaecf1; 4166bd39fa3efff8; 41b1bc08d7485ef4; 4cf2fd3b3bd4075f; 54dd63d8fbddb476; 5d800f8ed1ec4470; 95404fecaeb8c3ec; c078ffc4c9a5ce55"
+   },
+   {
+    "POAMRowKey": "Vulnerability|100001|CVE-2026-10000|Critical|Synthetic vulnerability plugin 100001|POAM|DETECTED VULNERABLE SERVICE FOR PLUGIN 100001; INSECURE SETTING REMAINS ENABLED.",
+    "FindingKey": "Vulnerability|100001|CVE-2026-10000|Critical|Synthetic vulnerability plugin 100001",
+    "Plugin ID": "100001",
+    "Host (IP)": "prod-mirror-host-069 (10.60.0.70); prod-mirror-host-101 (10.60.0.102); prod-mirror-host-121 (10.60.0.122); prod-mirror-host-225 (10.60.0.226); prod-mirror-host-245 (10.60.0.246); prod-mirror-host-261 (10.60.1.8); prod-mirror-host-349 (10.60.1.96); prod-mirror-host-365 (10.60.1.112); prod-mirror-host-385 (10.60.1.132)",
+    "Severity": "Critical",
+    "DueDate": "2026-07-22",
+    "Status": "Open (New)",
+    "EvidenceVariantKeyList": "0d44c7229a639a9c; 1f69b52a4a434bd6; 25210a41d7dfff72; 34c238f3d7112f3b; 3dbf6215eddc7f61; a56426817d2fabd2; adae0aeab50c1a76; c858c9d251b20239; f6c294318bf67c6a"
+   },
+   {
+    "POAMRowKey": "Vulnerability|100002|CVE-2026-10001|High|Synthetic vulnerability plugin 100002|POAM|DETECTED VULNERABLE COMPONENT FOR PLUGIN 100002; INSTALLED VERSION 1.1.1; VENDOR FIX AVAILABLE.",
+    "FindingKey": "Vulnerability|100002|CVE-2026-10001|High|Synthetic vulnerability plugin 100002",
+    "Plugin ID": "100002",
+    "Host (IP)": "prod-mirror-host-028 (10.60.0.29); prod-mirror-host-048 (10.60.0.49); prod-mirror-host-084 (10.60.0.85); prod-mirror-host-172 (10.60.0.173); prod-mirror-host-188 (10.60.0.189); prod-mirror-host-220 (10.60.0.221); prod-mirror-host-308 (10.60.1.55); prod-mirror-host-312 (10.60.1.59); prod-mirror-host-344 (10.60.1.91); prod-mirror-host-364 (10.60.1.111)",
+    "Severity": "High",
+    "DueDate": "2026-07-23",
+    "Status": "Open (New)",
+    "EvidenceVariantKeyList": "3c9992c9200e84c2; 61d407d16b89bed7; 6a61e331bdea2663; 7e6a2da45c1d97d6; 946e26af3b8efec9; a54b813413678bfd; be0b85c2900a43da; d2da22929db4b971; e8ad92f50dff0c60; eb5b8aceca3c7da8"
+   }
+  ],
+  "sample_only_power_query": [
+   {
+    "POAMRowKey": "Vulnerability|100001|CVE-2026-10000|Critical|Synthetic vulnerability plugin 100001|POAM|DETECTED VULNERABLE COMPONENT FOR PLUGIN 100001; INSTALLED VERSION 1.0.0; VENDOR FIX AVAILABLE.",
+    "FindingKey": "Vulnerability|100001|CVE-2026-10000|Critical|Synthetic vulnerability plugin 100001",
+    "Plugin ID": "100001",
+    "Host (IP)": "prod-mirror-host-001 (10.60.0.2); prod-mirror-host-013 (10.60.0.14); prod-mirror-host-033 (10.60.0.34); prod-mirror-host-053 (10.60.0.54); prod-mirror-host-137 (10.60.0.138); prod-mirror-host-157 (10.60.0.158); prod-mirror-host-193 (10.60.0.194); prod-mirror-host-281 (10.60.1.28); prod-mirror-host-293 (10.60.1.40); prod-mirror-host-329 (10.60.1.76); prod-mirror-host-417 (10.60.1.164)",
+    "Severity": "Critical",
+    "DueDate": "46225",
+    "Status": "Open (New)",
+    "EvidenceVariantKeyList": "VnVsbmVyYWJpbGl0"
+   },
+   {
+    "POAMRowKey": "Vulnerability|100001|CVE-2026-10000|Critical|Synthetic vulnerability plugin 100001|POAM|DETECTED VULNERABLE SERVICE FOR PLUGIN 100001; INSECURE SETTING REMAINS ENABLED.",
+    "FindingKey": "Vulnerability|100001|CVE-2026-10000|Critical|Synthetic vulnerability plugin 100001",
+    "Plugin ID": "100001",
+    "Host (IP)": "prod-mirror-host-069 (10.60.0.70); prod-mirror-host-101 (10.60.0.102); prod-mirror-host-121 (10.60.0.122); prod-mirror-host-225 (10.60.0.226); prod-mirror-host-245 (10.60.0.246); prod-mirror-host-261 (10.60.1.8); prod-mirror-host-349 (10.60.1.96); prod-mirror-host-365 (10.60.1.112); prod-mirror-host-385 (10.60.1.132)",
+    "Severity": "Critical",
+    "DueDate": "46225",
+    "Status": "Open (New)",
+    "EvidenceVariantKeyList": "VnVsbmVyYWJpbGl0"
+   },
+   {
+    "POAMRowKey": "Vulnerability|100002|CVE-2026-10001|High|Synthetic vulnerability plugin 100002|POAM|DETECTED VULNERABLE COMPONENT FOR PLUGIN 100002; INSTALLED VERSION 1.1.1; VENDOR FIX AVAILABLE.",
+    "FindingKey": "Vulnerability|100002|CVE-2026-10001|High|Synthetic vulnerability plugin 100002",
+    "Plugin ID": "100002",
+    "Host (IP)": "prod-mirror-host-028 (10.60.0.29); prod-mirror-host-048 (10.60.0.49); prod-mirror-host-084 (10.60.0.85); prod-mirror-host-172 (10.60.0.173); prod-mirror-host-188 (10.60.0.189); prod-mirror-host-220 (10.60.0.221); prod-mirror-host-308 (10.60.1.55); prod-mirror-host-312 (10.60.1.59); prod-mirror-host-344 (10.60.1.91); prod-mirror-host-364 (10.60.1.111)",
+    "Severity": "High",
+    "DueDate": "46226",
+    "Status": "Open (New)",
+    "EvidenceVariantKeyList": "VnVsbmVyYWJpbGl0"
+   }
+  ]
+ },
+ "qry_CompliancePOAM": {
+  "columns": [
+   "POAMRowKey",
+   "FindingKey",
+   "Plugin ID",
+   "Host (IP)",
+   "Severity",
+   "CAT",
+   "DueDate",
+   "Status",
+   "Cross Reference",
+   "CAT Source Field",
+   "Scanner Result",
+   "Scanner Result Validation",
+   "EvidenceVariantKeyList"
+  ],
+  "missing_in_excel": [],
+  "python_rows": 123,
+  "power_query_rows": 123,
+  "only_python": 123,
+  "only_power_query": 123,
+  "sample_only_python": [
+   {
+    "POAMRowKey": "Compliance|810021|AC-9||Synthetic STIG requirement 021 (AC-9)|POAM|STATE EVIDENCE FOR SEEDED CONTROL AC-9.",
+    "FindingKey": "Compliance|810021|AC-9||Synthetic STIG requirement 021 (AC-9)",
+    "Plugin ID": "810021",
+    "Host (IP)": "prod-mirror-host-017 (10.60.0.18); prod-mirror-host-019 (10.60.0.20); prod-mirror-host-053 (10.60.0.54); prod-mirror-host-061 (10.60.0.62); prod-mirror-host-081 (10.60.0.82); prod-mirror-host-089 (10.60.0.90); prod-mirror-host-117 (10.60.0.118); prod-mirror-host-125 (10.60.0.126); prod-mirror-host-153 (10.60.0.154); prod-mirror-host-161 (10.60.0.162); prod-mirror-host-189 (10.60.0.190); prod-mirror-host-195 (10.60.0.196); prod-mirror-host-225 (10.60.0.226); prod-mirror-host-231 (10.60.0.232); prod-mirror-host-239 (10.60.0.240); prod-mirror-host-259 (10.60.1.6); prod-mirror-host-267 (10.60.1.14); prod-mirror-host-295 (10.60.1.42); prod-mirror-host-303 (10.60.1.50); prod-mirror-host-331 (10.60.1.78); prod-mirror-host-339 (10.60.1.86); prod-mirror-host-359 (10.60.1.106); prod-mirror-host-367 (10.60.1.114); prod-mirror-host-401 (10.60.1.148); prod-mirror-host-403 (10.60.1.150)",
+    "Severity": "Medium",
+    "CAT": "CAT III",
+    "DueDate": "2027-01-02",
+    "Status": "Open (New)",
+    "Cross Reference": "CCI-100020; CAT III",
+    "CAT Source Field": "Cross References",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "03a4c87f336e8d2b; 09b6f6d6bc01af17; 0a546318a958ffc0; 114bddc56190d068; 15ac2cc59ab7aeb1; 23bb69279ef7acca; 3a60cceb9ee04dea; 43cb8621ff1e204a; 4da889f4736d8b4b; 554f1046e05bdc21; 577c84c92b4e1e36; 58f996c2f2d2e8c6; 5ee7e7b7bf3e96e3; 61ff5a6269a41f8e; 98b3e115a309fc9c; b010bba783a41ac5; bc0facb3abddef48; bfaad1a1a60b24f3; c398480014b05ba8; e71c16af7e7698bb; e950155540d4900a; ed51076d8251e634; eea6d28fc8d3592c; fa4694d72a846398; fdca4b218f5bbe42"
+   },
+   {
+    "POAMRowKey": "Compliance|810022|AU-10||Synthetic STIG requirement 022 (AU-10)|POAM|STATE EVIDENCE FOR SEEDED CONTROL AU-10. BENCHMARK METADATA: CATEGORY I.",
+    "FindingKey": "Compliance|810022|AU-10||Synthetic STIG requirement 022 (AU-10)",
+    "Plugin ID": "810022",
+    "Host (IP)": "prod-mirror-host-006 (10.60.0.7); prod-mirror-host-014 (10.60.0.15); prod-mirror-host-034 (10.60.0.35); prod-mirror-host-042 (10.60.0.43); prod-mirror-host-078 (10.60.0.79); prod-mirror-host-112 (10.60.0.113); prod-mirror-host-114 (10.60.0.115); prod-mirror-host-120 (10.60.0.121); prod-mirror-host-148 (10.60.0.149); prod-mirror-host-156 (10.60.0.157); prod-mirror-host-184 (10.60.0.185); prod-mirror-host-192 (10.60.0.193); prod-mirror-host-212 (10.60.0.213); prod-mirror-host-220 (10.60.0.221); prod-mirror-host-248 (10.60.0.249); prod-mirror-host-254 (10.60.1.1); prod-mirror-host-256 (10.60.1.3); prod-mirror-host-284 (10.60.1.31); prod-mirror-host-290 (10.60.1.37); prod-mirror-host-292 (10.60.1.39); prod-mirror-host-326 (10.60.1.73); prod-mirror-host-354 (10.60.1.101); prod-mirror-host-362 (10.60.1.109); prod-mirror-host-390 (10.60.1.137); prod-mirror-host-398 (10.60.1.145)",
+    "Severity": "Medium",
+    "CAT": "CAT I",
+    "DueDate": "2026-08-06",
+    "Status": "Open (New)",
+    "Cross Reference": "",
+    "CAT Source Field": "Plugin Output",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "064abc5c48a62462; 0b9ab853fa180e9c; 0be4b423fb30f70a; 1ad701b97e61940b; 1b26ab94a53a1f7a; 1b2a6198c3b40beb; 2a0f107488010665; 2e5e1b5c1bf5e6d4; 56398e346af81057; 58b234ad01eff84a; 6adf94b042ebdc9d; 79b949119fb7ead1; 79efdd0a4f405dfa; 8b3cf6ff46851824; 90eab29b40c3354a; 965eec5f5ed186f9; 974796cb38fd4e84; 9d49d2dc575ce0d6; a6ffcbe62d576d1a; abc2f42a71e13353; b0adcf65344c49a3; db63d15cb76f1542; dfd2abe7c4b0d0e6; f26a251e08d5dcd0; f847f4c9c0cb6b23"
+   },
+   {
+    "POAMRowKey": "Compliance|810023|CM-11||Synthetic STIG requirement 023 (CM-11)|POAM|STATE EVIDENCE FOR SEEDED CONTROL CM-11.",
+    "FindingKey": "Compliance|810023|CM-11||Synthetic STIG requirement 023 (CM-11)",
+    "Plugin ID": "810023",
+    "Host (IP)": "prod-mirror-host-001 (10.60.0.2); prod-mirror-host-037 (10.60.0.38); prod-mirror-host-045 (10.60.0.46); prod-mirror-host-065 (10.60.0.66); prod-mirror-host-073 (10.60.0.74); prod-mirror-host-101 (10.60.0.102); prod-mirror-host-109 (10.60.0.110); prod-mirror-host-137 (10.60.0.138); prod-mirror-host-145 (10.60.0.146); prod-mirror-host-173 (10.60.0.174); prod-mirror-host-179 (10.60.0.180); prod-mirror-host-207 (10.60.0.208); prod-mirror-host-209 (10.60.0.210); prod-mirror-host-215 (10.60.0.216); prod-mirror-host-243 (10.60.0.244); prod-mirror-host-251 (10.60.0.252); prod-mirror-host-279 (10.60.1.26); prod-mirror-host-287 (10.60.1.34); prod-mirror-host-307 (10.60.1.54); prod-mirror-host-315 (10.60.1.62); prod-mirror-host-343 (10.60.1.90); prod-mirror-host-351 (10.60.1.98); prod-mirror-host-385 (10.60.1.132); prod-mirror-host-387 (10.60.1.134)",
+    "Severity": "Medium",
+    "CAT": "CAT II",
+    "DueDate": "2026-10-06",
+    "Status": "Open (New)",
+    "Cross Reference": "",
+    "CAT Source Field": "CAT Level",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "097792dd237c5d8e; 0eb399b857a9bd73; 0f84a9ca4ac4f3fe; 11aaedf06c2633d0; 1b0d0a21d8ed200d; 2776cc4ae0201637; 3d51bd353d1f384c; 41b28a52908bfeaa; 426b3b1e7ec4ad33; 44686db18f169b92; 4b44e57d6fce417c; 504764c7c5f070fb; 59d8e5e19f8b90c1; 685f314d56974324; 70b8961e4cd6e881; 72f376ea33b6e718; 779c0db7de6f572a; 8614e065bbae239e; 9423c73f6a8b7e30; b2c6f6cf213a3f90; b3dcd4dba7d51aba; b3fff54693f745f6; ebc41aed2775b6e9; ff45832e98a406df"
+   }
+  ],
+  "sample_only_power_query": [
+   {
+    "POAMRowKey": "Compliance|810021|AC-9||Synthetic STIG requirement 021 (AC-9)|POAM|STATE EVIDENCE FOR SEEDED CONTROL AC-9.",
+    "FindingKey": "Compliance|810021|AC-9||Synthetic STIG requirement 021 (AC-9)",
+    "Plugin ID": "810021",
+    "Host (IP)": "prod-mirror-host-017 (10.60.0.18); prod-mirror-host-019 (10.60.0.20); prod-mirror-host-053 (10.60.0.54); prod-mirror-host-061 (10.60.0.62); prod-mirror-host-081 (10.60.0.82); prod-mirror-host-089 (10.60.0.90); prod-mirror-host-117 (10.60.0.118); prod-mirror-host-125 (10.60.0.126); prod-mirror-host-153 (10.60.0.154); prod-mirror-host-161 (10.60.0.162); prod-mirror-host-189 (10.60.0.190); prod-mirror-host-195 (10.60.0.196); prod-mirror-host-225 (10.60.0.226); prod-mirror-host-231 (10.60.0.232); prod-mirror-host-239 (10.60.0.240); prod-mirror-host-259 (10.60.1.6); prod-mirror-host-267 (10.60.1.14); prod-mirror-host-295 (10.60.1.42); prod-mirror-host-303 (10.60.1.50); prod-mirror-host-331 (10.60.1.78); prod-mirror-host-339 (10.60.1.86); prod-mirror-host-359 (10.60.1.106); prod-mirror-host-367 (10.60.1.114); prod-mirror-host-401 (10.60.1.148); prod-mirror-host-403 (10.60.1.150)",
+    "Severity": "Medium",
+    "CAT": "CAT III",
+    "DueDate": "46389",
+    "Status": "Open (New)",
+    "Cross Reference": "CCI-100020; CAT III",
+    "CAT Source Field": "Cross References",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "Q29tcGxpYW5jZXw4"
+   },
+   {
+    "POAMRowKey": "Compliance|810022|AU-10||Synthetic STIG requirement 022 (AU-10)|POAM|STATE EVIDENCE FOR SEEDED CONTROL AU-10. BENCHMARK METADATA: CATEGORY I.",
+    "FindingKey": "Compliance|810022|AU-10||Synthetic STIG requirement 022 (AU-10)",
+    "Plugin ID": "810022",
+    "Host (IP)": "prod-mirror-host-006 (10.60.0.7); prod-mirror-host-014 (10.60.0.15); prod-mirror-host-034 (10.60.0.35); prod-mirror-host-042 (10.60.0.43); prod-mirror-host-078 (10.60.0.79); prod-mirror-host-112 (10.60.0.113); prod-mirror-host-114 (10.60.0.115); prod-mirror-host-120 (10.60.0.121); prod-mirror-host-148 (10.60.0.149); prod-mirror-host-156 (10.60.0.157); prod-mirror-host-184 (10.60.0.185); prod-mirror-host-192 (10.60.0.193); prod-mirror-host-212 (10.60.0.213); prod-mirror-host-220 (10.60.0.221); prod-mirror-host-248 (10.60.0.249); prod-mirror-host-254 (10.60.1.1); prod-mirror-host-256 (10.60.1.3); prod-mirror-host-284 (10.60.1.31); prod-mirror-host-290 (10.60.1.37); prod-mirror-host-292 (10.60.1.39); prod-mirror-host-326 (10.60.1.73); prod-mirror-host-354 (10.60.1.101); prod-mirror-host-362 (10.60.1.109); prod-mirror-host-390 (10.60.1.137); prod-mirror-host-398 (10.60.1.145)",
+    "Severity": "Medium",
+    "CAT": "CAT I",
+    "DueDate": "46240",
+    "Status": "Open (New)",
+    "Cross Reference": "",
+    "CAT Source Field": "Plugin Output",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "Q29tcGxpYW5jZXw4"
+   },
+   {
+    "POAMRowKey": "Compliance|810023|CM-11||Synthetic STIG requirement 023 (CM-11)|POAM|STATE EVIDENCE FOR SEEDED CONTROL CM-11.",
+    "FindingKey": "Compliance|810023|CM-11||Synthetic STIG requirement 023 (CM-11)",
+    "Plugin ID": "810023",
+    "Host (IP)": "prod-mirror-host-001 (10.60.0.2); prod-mirror-host-037 (10.60.0.38); prod-mirror-host-045 (10.60.0.46); prod-mirror-host-065 (10.60.0.66); prod-mirror-host-073 (10.60.0.74); prod-mirror-host-101 (10.60.0.102); prod-mirror-host-109 (10.60.0.110); prod-mirror-host-137 (10.60.0.138); prod-mirror-host-145 (10.60.0.146); prod-mirror-host-173 (10.60.0.174); prod-mirror-host-179 (10.60.0.180); prod-mirror-host-207 (10.60.0.208); prod-mirror-host-209 (10.60.0.210); prod-mirror-host-215 (10.60.0.216); prod-mirror-host-243 (10.60.0.244); prod-mirror-host-251 (10.60.0.252); prod-mirror-host-279 (10.60.1.26); prod-mirror-host-287 (10.60.1.34); prod-mirror-host-307 (10.60.1.54); prod-mirror-host-315 (10.60.1.62); prod-mirror-host-343 (10.60.1.90); prod-mirror-host-351 (10.60.1.98); prod-mirror-host-385 (10.60.1.132); prod-mirror-host-387 (10.60.1.134)",
+    "Severity": "Medium",
+    "CAT": "CAT II",
+    "DueDate": "46301",
+    "Status": "Open (New)",
+    "Cross Reference": "",
+    "CAT Source Field": "CAT Level",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "Q29tcGxpYW5jZXw4"
+   }
+  ]
+ },
+ "qry_ApplicationPOAM": {
+  "columns": [
+   "POAMRowKey",
+   "FindingKey",
+   "Plugin ID",
+   "Host (IP)",
+   "Severity",
+   "DueDate",
+   "Status",
+   "EvidenceVariantKeyList"
+  ],
+  "missing_in_excel": [],
+  "python_rows": 0,
+  "power_query_rows": 0,
+  "only_python": 0,
+  "only_power_query": 0,
+  "sample_only_python": [],
+  "sample_only_power_query": []
+ },
+ "qry_ComplianceBaseline": {
+  "columns": [
+   "POAMRowKey",
+   "FindingKey",
+   "Plugin ID",
+   "Host (IP)",
+   "Severity",
+   "CAT",
+   "Status",
+   "Cross Reference",
+   "CAT Source Field",
+   "Scanner Result",
+   "Scanner Result Validation",
+   "EvidenceVariantKeyList"
+  ],
+  "missing_in_excel": [],
+  "python_rows": 97,
+  "power_query_rows": 97,
+  "only_python": 97,
+  "only_power_query": 97,
+  "sample_only_python": [
+   {
+    "POAMRowKey": "Compliance|810001|AC-1||Synthetic STIG requirement 001 (AC-1)|POAM|STATE EVIDENCE FOR SEEDED CONTROL AC-1.",
+    "FindingKey": "Compliance|810001|AC-1||Synthetic STIG requirement 001 (AC-1)",
+    "Plugin ID": "810001",
+    "Host (IP)": "prod-mirror-host-001 (10.60.0.2); prod-mirror-host-009 (10.60.0.10); prod-mirror-host-045 (10.60.0.46); prod-mirror-host-079 (10.60.0.80); prod-mirror-host-081 (10.60.0.82); prod-mirror-host-087 (10.60.0.88); prod-mirror-host-115 (10.60.0.116); prod-mirror-host-123 (10.60.0.124); prod-mirror-host-151 (10.60.0.152); prod-mirror-host-159 (10.60.0.160); prod-mirror-host-179 (10.60.0.180); prod-mirror-host-187 (10.60.0.188); prod-mirror-host-215 (10.60.0.216); prod-mirror-host-221 (10.60.0.222); prod-mirror-host-223 (10.60.0.224); prod-mirror-host-251 (10.60.0.252); prod-mirror-host-257 (10.60.1.4); prod-mirror-host-259 (10.60.1.6); prod-mirror-host-293 (10.60.1.40); prod-mirror-host-321 (10.60.1.68); prod-mirror-host-329 (10.60.1.76); prod-mirror-host-357 (10.60.1.104); prod-mirror-host-365 (10.60.1.112); prod-mirror-host-393 (10.60.1.140); prod-mirror-host-401 (10.60.1.148)",
+    "Severity": "Low",
+    "CAT": "CAT I",
+    "Status": "Closed",
+    "Cross Reference": "",
+    "CAT Source Field": "CAT Level",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "20c0a786ec6f59eb; 23fb513e55c48143; 31e9df2c7d97296c; 3e17ae25ca8de4d4; 43cb5bbb0b74459c; 497601d39eae67be; 63f7f504f8434a19; 71207ac29c9293b6; 71ad03a28bc7bf62; 7b360bad359cda40; 7f7d9a417ada68d1; 8b71ea260bd0d5be; 9889540977063934; ae1288d7c163dfbe; ae36b400a9c0dda1; b286b6842887d346; bde60daa1eb8b922; c064639a56865838; cdb7ff7c7bce39e2; cdfcae13a63d686f; d490a6ab9805bb3e; e86a34bdb75044d6; e87a2244a0c553b3; f4c3d41c8ce12aab; ff1c7afdf0460ce1"
+   },
+   {
+    "POAMRowKey": "Compliance|810002|AU-2||Synthetic STIG requirement 002 (AU-2)|POAM|STATE EVIDENCE FOR SEEDED CONTROL AU-2.",
+    "FindingKey": "Compliance|810002|AU-2||Synthetic STIG requirement 002 (AU-2)",
+    "Plugin ID": "810002",
+    "Host (IP)": "prod-mirror-host-004 (10.60.0.5); prod-mirror-host-012 (10.60.0.13); prod-mirror-host-032 (10.60.0.33); prod-mirror-host-040 (10.60.0.41); prod-mirror-host-068 (10.60.0.69); prod-mirror-host-076 (10.60.0.77); prod-mirror-host-104 (10.60.0.105); prod-mirror-host-112 (10.60.0.113); prod-mirror-host-140 (10.60.0.141); prod-mirror-host-146 (10.60.0.147); prod-mirror-host-174 (10.60.0.175); prod-mirror-host-176 (10.60.0.177); prod-mirror-host-182 (10.60.0.183); prod-mirror-host-210 (10.60.0.211); prod-mirror-host-218 (10.60.0.219); prod-mirror-host-246 (10.60.0.247); prod-mirror-host-254 (10.60.1.1); prod-mirror-host-274 (10.60.1.21); prod-mirror-host-282 (10.60.1.29); prod-mirror-host-310 (10.60.1.57); prod-mirror-host-318 (10.60.1.65); prod-mirror-host-352 (10.60.1.99); prod-mirror-host-354 (10.60.1.101); prod-mirror-host-388 (10.60.1.135)",
+    "Severity": "Low",
+    "CAT": "CAT II",
+    "Status": "Closed",
+    "Cross Reference": "",
+    "CAT Source Field": "CAT Level",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "086ad4bde9af017c; 0b1dbd7776148d92; 117e23b093f7d669; 232730f11499ed90; 377f8ed5d6d13719; 4601d629f15d8e9b; 58e609cd2abbdde3; 63298e8fabe9b99c; 6773237f3d87c6c3; 6cc1e83cbfc458c2; 70276c4689120acd; 7763ebd0f055a978; 78e66324dc48eca6; 796b4f3d8606986e; 8b6373dad902b32a; 91620ed24a8a759b; 9348f1194501805f; 988acac5332f1ba5; a216311dcf4309e7; a96ad9666c2494b7; ae1045b358ef554c; c23902654ec914b6; c87f58dfc43bd937; e14a031960aa7bc4"
+   },
+   {
+    "POAMRowKey": "Compliance|810003|CM-3||Synthetic STIG requirement 003 (CM-3)|POAM|STATE EVIDENCE FOR SEEDED CONTROL CM-3.",
+    "FindingKey": "Compliance|810003|CM-3||Synthetic STIG requirement 003 (CM-3)",
+    "Plugin ID": "810003",
+    "Host (IP)": "prod-mirror-host-027 (10.60.0.28); prod-mirror-host-029 (10.60.0.30); prod-mirror-host-063 (10.60.0.64); prod-mirror-host-065 (10.60.0.66); prod-mirror-host-071 (10.60.0.72); prod-mirror-host-099 (10.60.0.100); prod-mirror-host-107 (10.60.0.108); prod-mirror-host-127 (10.60.0.128); prod-mirror-host-135 (10.60.0.136); prod-mirror-host-163 (10.60.0.164); prod-mirror-host-171 (10.60.0.172); prod-mirror-host-199 (10.60.0.200); prod-mirror-host-205 (10.60.0.206); prod-mirror-host-207 (10.60.0.208); prod-mirror-host-235 (10.60.0.236); prod-mirror-host-241 (10.60.0.242); prod-mirror-host-277 (10.60.1.24); prod-mirror-host-285 (10.60.1.32); prod-mirror-host-305 (10.60.1.52); prod-mirror-host-313 (10.60.1.60); prod-mirror-host-341 (10.60.1.88); prod-mirror-host-349 (10.60.1.96); prod-mirror-host-377 (10.60.1.124); prod-mirror-host-385 (10.60.1.132); prod-mirror-host-413 (10.60.1.160)",
+    "Severity": "Low",
+    "CAT": "CAT III",
+    "Status": "Closed",
+    "Cross Reference": "CCI-100002; CAT III",
+    "CAT Source Field": "Cross References",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "01a8a5af78f36cda; 0846cd39e50f160c; 16b2849df91d1964; 2c310f5bfbed3314; 37c14ca7e1ba9688; 48cf30a6744705c0; 4faf7a9187f4fe3b; 500ae11a8e136f07; 56152f008c0d4454; 5cc9438eeb8aeaf2; 5d02d8cc8d4a1ab9; 6359b6bc2897979c; 7313872ed83fd825; 827c028e198da1bc; 9a45844cd03c17b9; aa329dc02869d868; ac90b567aafc244b; b0f65246d85a9f79; b648cd5fc22aea94; cda1e4577d6f426f; d1200142448a37fa; e1f46cdd8fd3a1ac; f2e51f61abe3ae91; f85b8ea463164657; f86d1220d3d46758"
+   }
+  ],
+  "sample_only_power_query": [
+   {
+    "POAMRowKey": "Compliance|810001|AC-1||Synthetic STIG requirement 001 (AC-1)|POAM|STATE EVIDENCE FOR SEEDED CONTROL AC-1.",
+    "FindingKey": "Compliance|810001|AC-1||Synthetic STIG requirement 001 (AC-1)",
+    "Plugin ID": "810001",
+    "Host (IP)": "prod-mirror-host-001 (10.60.0.2); prod-mirror-host-009 (10.60.0.10); prod-mirror-host-045 (10.60.0.46); prod-mirror-host-079 (10.60.0.80); prod-mirror-host-081 (10.60.0.82); prod-mirror-host-087 (10.60.0.88); prod-mirror-host-115 (10.60.0.116); prod-mirror-host-123 (10.60.0.124); prod-mirror-host-151 (10.60.0.152); prod-mirror-host-159 (10.60.0.160); prod-mirror-host-179 (10.60.0.180); prod-mirror-host-187 (10.60.0.188); prod-mirror-host-215 (10.60.0.216); prod-mirror-host-221 (10.60.0.222); prod-mirror-host-223 (10.60.0.224); prod-mirror-host-251 (10.60.0.252); prod-mirror-host-257 (10.60.1.4); prod-mirror-host-259 (10.60.1.6); prod-mirror-host-293 (10.60.1.40); prod-mirror-host-321 (10.60.1.68); prod-mirror-host-329 (10.60.1.76); prod-mirror-host-357 (10.60.1.104); prod-mirror-host-365 (10.60.1.112); prod-mirror-host-393 (10.60.1.140); prod-mirror-host-401 (10.60.1.148)",
+    "Severity": "Low",
+    "CAT": "CAT I",
+    "Status": "Closed",
+    "Cross Reference": "",
+    "CAT Source Field": "CAT Level",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "Q29tcGxpYW5jZXw4"
+   },
+   {
+    "POAMRowKey": "Compliance|810002|AU-2||Synthetic STIG requirement 002 (AU-2)|POAM|STATE EVIDENCE FOR SEEDED CONTROL AU-2.",
+    "FindingKey": "Compliance|810002|AU-2||Synthetic STIG requirement 002 (AU-2)",
+    "Plugin ID": "810002",
+    "Host (IP)": "prod-mirror-host-004 (10.60.0.5); prod-mirror-host-012 (10.60.0.13); prod-mirror-host-032 (10.60.0.33); prod-mirror-host-040 (10.60.0.41); prod-mirror-host-068 (10.60.0.69); prod-mirror-host-076 (10.60.0.77); prod-mirror-host-104 (10.60.0.105); prod-mirror-host-112 (10.60.0.113); prod-mirror-host-140 (10.60.0.141); prod-mirror-host-146 (10.60.0.147); prod-mirror-host-174 (10.60.0.175); prod-mirror-host-176 (10.60.0.177); prod-mirror-host-182 (10.60.0.183); prod-mirror-host-210 (10.60.0.211); prod-mirror-host-218 (10.60.0.219); prod-mirror-host-246 (10.60.0.247); prod-mirror-host-254 (10.60.1.1); prod-mirror-host-274 (10.60.1.21); prod-mirror-host-282 (10.60.1.29); prod-mirror-host-310 (10.60.1.57); prod-mirror-host-318 (10.60.1.65); prod-mirror-host-352 (10.60.1.99); prod-mirror-host-354 (10.60.1.101); prod-mirror-host-388 (10.60.1.135)",
+    "Severity": "Low",
+    "CAT": "CAT II",
+    "Status": "Closed",
+    "Cross Reference": "",
+    "CAT Source Field": "CAT Level",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "Q29tcGxpYW5jZXw4"
+   },
+   {
+    "POAMRowKey": "Compliance|810003|CM-3||Synthetic STIG requirement 003 (CM-3)|POAM|STATE EVIDENCE FOR SEEDED CONTROL CM-3.",
+    "FindingKey": "Compliance|810003|CM-3||Synthetic STIG requirement 003 (CM-3)",
+    "Plugin ID": "810003",
+    "Host (IP)": "prod-mirror-host-027 (10.60.0.28); prod-mirror-host-029 (10.60.0.30); prod-mirror-host-063 (10.60.0.64); prod-mirror-host-065 (10.60.0.66); prod-mirror-host-071 (10.60.0.72); prod-mirror-host-099 (10.60.0.100); prod-mirror-host-107 (10.60.0.108); prod-mirror-host-127 (10.60.0.128); prod-mirror-host-135 (10.60.0.136); prod-mirror-host-163 (10.60.0.164); prod-mirror-host-171 (10.60.0.172); prod-mirror-host-199 (10.60.0.200); prod-mirror-host-205 (10.60.0.206); prod-mirror-host-207 (10.60.0.208); prod-mirror-host-235 (10.60.0.236); prod-mirror-host-241 (10.60.0.242); prod-mirror-host-277 (10.60.1.24); prod-mirror-host-285 (10.60.1.32); prod-mirror-host-305 (10.60.1.52); prod-mirror-host-313 (10.60.1.60); prod-mirror-host-341 (10.60.1.88); prod-mirror-host-349 (10.60.1.96); prod-mirror-host-377 (10.60.1.124); prod-mirror-host-385 (10.60.1.132); prod-mirror-host-413 (10.60.1.160)",
+    "Severity": "Low",
+    "CAT": "CAT III",
+    "Status": "Closed",
+    "Cross Reference": "CCI-100002; CAT III",
+    "CAT Source Field": "Cross References",
+    "Scanner Result": "",
+    "Scanner Result Validation": "NOT_PRESENT",
+    "EvidenceVariantKeyList": "Q29tcGxpYW5jZXw4"
+   }
+  ]
+ }
+}
