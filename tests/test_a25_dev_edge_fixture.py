@@ -61,3 +61,11 @@ def test_dev_edge_fixture_python_reference(tmp_path):
             assert actual == expected_rows, name
     finally:
         wb.close()
+
+
+def test_edge_fixture_line_endings_are_lf():
+    """Git on Windows can rewrite these files to CRLF; the exact snapshot then differs only in line breaks."""
+    for f in sorted((Path(GEN).resolve().parents[1] / "testdata" / "FORGE_A25_EDGE" / "inputs").glob("*.csv")):
+        assert b"\r" not in f.read_bytes(), (
+            f"{f.name} has CRLF line endings (Git converted it on checkout). Fix once with: "
+            "Remove-Item testdata\\FORGE_A25_EDGE\\inputs\\*.csv; git checkout -- testdata/FORGE_A25_EDGE")
