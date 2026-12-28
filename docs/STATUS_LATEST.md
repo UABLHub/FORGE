@@ -1,10 +1,10 @@
-# FORGE Lite: current status (2026-12-28 05:40 UTC), V25.1 LITE A25B
+# FORGE Lite: current status (2026-12-28 11:40 UTC), V25.1 LITE A25C
 
 The shared source of truth for Claude, ChatGPT and Gemini. Read this first.
 
 ## Where we are
-- Branch `track-a/rc87-hardening`, generator `src/forge_lite.py`, patches a01–a25b in `tools/patches/`.
-- Linux: 57/57 tests. Mirror corpus (`testdata/FORGE_PROD_MIRROR_Run01.zip`) gives 10923 / 560 / 123 / 97.
+- Branch `track-a/rc87-hardening`, generator `src/forge_lite.py`, patches a01–a25c in `tools/patches/`.
+- Linux: 59/59 tests. Mirror corpus (`testdata/FORGE_PROD_MIRROR_Run01.zip`) gives 10923 / 560 / 123 / 97.
 - **Since A23:** A24 (ChatGPT) connection-only Normalized Source and Route Reconciliation, privacy on
   from the first load, stricter gate with a parent-enforced Refresh All deadline. A24B: Security Center
   dates parse in both lanes (before this, real exports got no due dates). A25A: Power Query field lookups no longer
@@ -17,7 +17,13 @@ The shared source of truth for Claude, ChatGPT and Gemini. Read this first.
 - **Swarm review 2026-12-28:** `history/reviews/swarm_2026-12-28/README.md` ranks every finding
   (10 Tier 0 data-loss items, lifecycle decisions, gate gaps). Convergence on speed:
   `history/reviews/convergence_2026-12-28.md`.
-- **Next:** ChatGPT builds A25 (column-wise, route-first Normalized), checked against Gemini's 8-point checklist and
+- **A25C (Claude, 12-28):** M sorts Host (IP) and EvidenceVariantKeyList like Python. Arrival order
+  differed from Python on all 780 mirror rows (A22 passed only because list cells were compared as sets).
+- **PR #10 (ChatGPT A25, column-wise route-first):** replays byte-identical from A25B, 68/68, 0 cell diffs, six
+  loads. Waiting on a rebase onto A25C plus an edge fixture for native M checks. Test plan: Steven runs A25C first,
+  then Claude merges A25 and he reruns the same command, so A25 is measured on its own.
+- Product decisions: `docs/DECISIONS_2026-12-28.md`.
+- **Next (superseded):** ChatGPT builds A25 (column-wise, route-first Normalized), checked against Gemini's 8-point checklist and
   Claude's replay. Claude takes the Tier 0 fixes and ports the gate false-PASS fixes.
 
 ## A22 baseline: refresh time with privacy levels on (before A24)
