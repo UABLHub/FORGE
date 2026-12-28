@@ -469,3 +469,29 @@ def test_sc_compliance_unknown_cat_has_no_due_date(tmp_path):
     r = s["Compliance POAM"][0]
     assert r["CAT"] in ("Unknown", "", None)
     assert r["DueDate"] in ("", None)
+
+
+def test_sc_first_discovered_date_gives_due_date(tmp_path):
+    """Security Center writes 'Jan 1, 2026 08:00:00 EST' (a24b). A High vulnerability is due 21 days later."""
+    rows = [sc_vuln("200099", "High", "hostA", "10.1.0.1", "Installed package : x-1\nFixed package : x-2")]
+    s = run_sc_build(tmp_path, rows)
+    due = s["Vulnerability POAM"][0]["DueDate"]
+    assert due not in (None, ""), "Security Center date format not parsed"
+    assert str(due)[:10] == "2026-01-22"
+
+
+def test_parse_date_formats():
+    import importlib.util as _u
+    spec = _u.spec_from_file_location("g", str(GEN)); g = _u.module_from_spec(spec)
+    _argv = sys.argv; sys.argv = ["x"]
+    try:
+        spec.loader.exec_module(g)
+    except SystemExit:
+        pass
+    finally:
+        sys.argv = _argv
+    cases = {"Jan 1, 2026 08:00:00 EST": "2026-01-01", "2026-01-01T08:00:00": "2026-01-01", "01/02/2026": "2026-01-02",
+             "1/2/26": "2026-01-02", "01-Jan-2026": "2026-01-01", "garbage": None, "": None}
+    for raw, want in cases.items():
+        got = g.parse_date(raw)
+        assert (got.isoformat() if got else None) == want, (raw, got)

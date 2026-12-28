@@ -250,18 +250,46 @@ def parse_date(v: Any) -> Optional[dt.date]:
         return v.date()
     if isinstance(v, dt.date):
         return v
-    s = safe_text(v)
+    s = safe_text(v).strip()
     if not s:
         return None
-    for fmt in ('%Y-%m-%d', '%m/%d/%Y', '%m/%d/%y', '%Y/%m/%d', '%d-%b-%Y'):
+    months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+    tok = [t for t in re.split(r'[ \t]+', s.replace(',', ' ')) if t]
+    first = tok[0] if tok else ''
+
+    def num(x: str) -> Optional[int]:
         try:
-            return dt.datetime.strptime(s[:11], fmt).date()
+            return int(x)
         except Exception:
-            pass
-    try:
-        return dt.date.fromisoformat(s[:10])
-    except Exception:
-        return None
+            return None
+
+    def mk(y: Optional[int], m: Optional[int], d: Optional[int]) -> Optional[dt.date]:
+        if y is None or m is None or d is None:
+            return None
+        try:
+            return dt.date(y, m, d)
+        except Exception:
+            return None
+
+    if len(first) >= 10 and first[4] in '-/':
+        iso = mk(num(first[:4]), num(first[5:7]), num(first[8:10]))
+        if iso:
+            return iso
+    parts = first.split('/')
+    if len(parts) == 3 and len(parts[2]) >= 2:
+        y = num(parts[2])
+        y = 2000 + y if y is not None and y < 100 else y
+        slash = mk(y, num(parts[0]), num(parts[1]))
+        if slash:
+            return slash
+    if len(first) >= 3 and first[:3].upper() in months and len(tok) >= 3:
+        named = mk(num(tok[2]), months.index(first[:3].upper()) + 1, num(tok[1]))
+        if named:
+            return named
+    parts = first.split('-')
+    if len(parts) == 3 and len(parts[1]) >= 3 and parts[1][:3].upper() in months:
+        return mk(num(parts[2]), months.index(parts[1][:3].upper()) + 1, num(parts[0]))
+    return None
 
 def due_date(first_observed: Any, severity: str, family: str='', cat: str='') -> Optional[dt.date]:
     d = parse_date(first_observed)
@@ -955,7 +983,7 @@ def _full_forge_build_pq_queries_impl(input_dir: Path) -> Dict[str, str]:
     q['fxExtractCAT'] = '(r as record) as record =>\nlet\n    Bounded = (v as any) as text => let Raw = " " & Text.Upper(fxSafeText(v)) & " ", Step3 = List.Accumulate(Text.ToList("#|:-,;.()[]/" & Character.FromNumber(92) & "#(tab)#(cr)#(lf)" & Character.FromNumber(11) & Character.FromNumber(12)), Raw, (state,ch) => Text.Replace(state,ch," ")), Collapsed = " " & Text.Combine(List.Select(Text.Split(Step3, " "), each _ <> ""), " ") & " ", C2 = Text.Replace(Collapsed, "CATEGORY", "CAT"), H3 = Text.Contains(C2, " CAT III ") or Text.Contains(C2, " CAT 3 "), H2 = (not H3) and (Text.Contains(C2, " CAT II ") or Text.Contains(C2, " CAT 2 ")), H1 = (not H3) and (not H2) and (Text.Contains(C2, " CAT I ") or Text.Contains(C2, " CAT 1 ")) in if H3 then "CAT III" else if H2 then "CAT II" else if H1 then "CAT I" else "Unknown",\n    BoundedLenient = (v as any) as text => let strict = Bounded(v), raw = Text.Trim(Text.Upper(fxSafeText(v))) in if strict <> "Unknown" then strict else if raw = "III" or raw = "3" then "CAT III" else if raw = "II" or raw = "2" then "CAT II" else if raw = "I" or raw = "1" then "CAT I" else "Unknown",\n    Tier1 = {"CAT","STIG Severity","CAT Level","CAT Category","Category","Category Code","Severity Category","Vulnerability Category","Risk Category","Classification"},\n    Tier2 = {"Cross References","CrossReferences","References","Reference","CCI Reference","Security Control","Rule Reference","STIG Reference"},\n    Tier3 = {"Plugin Output","Plugin Text","Evidence","Output","Finding Details","Actual Value","Description","Check Text","Rule Description","Synopsis","Plugin Name","Rule Title","STIG Rule Title","Requirement"},\n    TryTierLenient = (fields as list) as record => let Ms = List.Transform(fields, each let v = fxSafeText(fxRecordFieldOrDefault(r, _, "")) in [Field=_, Value=v, Match=(if v <> "" then BoundedLenient(v) else "Unknown")]), Hs = List.Select(Ms, each _[Match] <> "Unknown") in if List.Count(Hs) > 0 then Hs{0} else [Field="", Value="", Match="Unknown"],\n    TryTierStrict = (fields as list) as record => let Ms = List.Transform(fields, each let v = fxSafeText(fxRecordFieldOrDefault(r, _, "")) in [Field=_, Value=v, Match=(if v <> "" then Bounded(v) else "Unknown")]), Hs = List.Select(Ms, each _[Match] <> "Unknown") in if List.Count(Hs) > 0 then Hs{0} else [Field="", Value="", Match="Unknown"],\n    H1 = TryTierLenient(Tier1),\n    H2 = if H1[Match] <> "Unknown" then H1 else TryTierStrict(Tier2),\n    H3 = if H2[Match] <> "Unknown" then H2 else TryTierStrict(Tier3)\nin\n    [CAT = H3[Match], CATSourceField = H3[Field], CATSourceValue = H3[Value]]'
     q['fxNormalizeSeverity'] = '(severityValue as any, optional catValue as any) as text =>\nlet\n    s = Text.Upper(fxSafeText(severityValue)),\n    Result = if Text.Contains(s,"CRITICAL") or s="5" then "Critical"\n        else if Text.Contains(s,"HIGH") or s="4" then "High"\n        else if Text.Contains(s,"MED") or s="3" then "Medium"\n        else if Text.Contains(s,"LOW") or s="2" then "Low"\n        else if Text.Contains(s,"INFO") or s="1" then "Info"\n        else "Unknown"\nin\n    Result'
     q['fxSeverityWeight'] = '(severityValue as any) as number =>\nlet\n    Sev = Text.Upper(fxSafeText(severityValue)),\n    Weight = if Sev = "CRITICAL" then 5 else if Sev = "HIGH" then 4 else if Sev = "MEDIUM" then 3 else if Sev = "LOW" then 2 else if Sev = "INFO" or Sev = "INFORMATIONAL" then 1 else 0\nin\n    Weight'
-    q['fxParseDate'] = '(value as any) as nullable date =>\nlet\n    t = fxSafeText(value),\n    d = try Date.From(value) otherwise try Date.FromText(t) otherwise null\nin\n    d'
+    q['fxParseDate'] = '(value as any) as nullable date =>\nlet\n    direct = if Value.Is(value, type date) then value else if Value.Is(value, type datetime) or Value.Is(value, type datetimezone) then Date.From(value) else null,\n    t0 = Text.Trim(fxSafeText(value)),\n    months = {"JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"},\n    tok = List.Select(Text.SplitAny(Text.Replace(t0, ",", " "), " #(tab)"), each _ <> ""),\n    first = if List.Count(tok) > 0 then tok{0} else "",\n    num = (x as text) as nullable number => try Int64.From(Number.FromText(x, "en-US")) otherwise null,\n    mk = (y as nullable number, m as nullable number, d as nullable number) as nullable date => if y = null or m = null or d = null then null else try #date(y, m, d) otherwise null,\n    iso = if Text.Length(first) >= 10 and (Text.Middle(first, 4, 1) = "-" or Text.Middle(first, 4, 1) = "/") then mk(num(Text.Start(first, 4)), num(Text.Middle(first, 5, 2)), num(Text.Middle(first, 8, 2))) else null,\n    sp = Text.Split(first, "/"),\n    sy = if List.Count(sp) = 3 and Text.Length(sp{2}) >= 2 then num(sp{2}) else null,\n    slash = if sy = null then null else mk(if sy < 100 then 2000 + sy else sy, num(sp{0}), num(sp{1})),\n    mi = if Text.Length(first) >= 3 then List.PositionOf(months, Text.Upper(Text.Start(first, 3))) else -1,\n    named = if mi >= 0 and List.Count(tok) >= 3 then mk(num(tok{2}), mi + 1, num(tok{1})) else null,\n    dp = Text.Split(first, "-"),\n    dmi = if List.Count(dp) = 3 and Text.Length(dp{1}) >= 3 then List.PositionOf(months, Text.Upper(Text.Start(dp{1}, 3))) else -1,\n    dmy = if dmi >= 0 then mk(num(dp{2}), dmi + 1, num(dp{0})) else null,\n    d = if direct <> null then direct else if iso <> null then iso else if slash <> null then slash else if named <> null then named else dmy\nin\n    d'
     q['fxSLADays'] = '(severity as any, sourceFamily as any, cat as any) as nullable number =>\nlet\n    fam = fxSafeText(sourceFamily),\n    sev = fxSafeText(severity),\n    c = fxSafeText(cat),\n    days = if fam = "Compliance" then (if c = "CAT I" then 30 else if c = "CAT II" then 90 else if c = "CAT III" then 180 else null)\n        else (if sev = "Critical" then 21 else if sev = "High" then 21 else if sev = "Medium" then 45 else if sev = "Low" then 180 else null)\nin\n    days'
     q['fxDueDate'] = '(firstObserved as any, severity as any, sourceFamily as any, cat as any) as nullable date =>\nlet\n    d = fxParseDate(firstObserved),\n    days = fxSLADays(severity, sourceFamily, cat),\n    out = if d = null or days = null then null else Date.AddDays(d, days)\nin\n    out'
     q['fxSLAStatus'] = '(dueDate as any, statusValue as any) as text =>\nlet\n    Status = Text.Upper(Text.Trim(fxSafeText(statusValue))),\n    Due = try Date.From(dueDate) otherwise null,\n    Today = Date.From(DateTime.LocalNow()),\n    DaysLeft = if Due = null then null else Duration.Days(Due - Today),\n    Result = if Status = "CLOSED" or Status = "COMPLETED" or Status = "SATISFIED" then "Closed"\n        else if Due = null then "No Due Date"\n        else if DaysLeft < 0 then "OVERDUE"\n        else if DaysLeft <= 5 then "Due Soon"\n        else if DaysLeft <= 15 then "Near Due"\n        else "On Track"\nin\n    Result'
@@ -3063,10 +3091,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A24'
+VERSION = 'V25.1 LITE A24B'
 BUILD_NAME = 'FORGE Lite V25.1 A24 - connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A24'
+DISPLAY_VERSION = 'V25.1 A24B'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS

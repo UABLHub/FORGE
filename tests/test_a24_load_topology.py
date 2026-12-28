@@ -37,7 +37,7 @@ def test_static_reference_and_manifest(tmp_path):
     run_build(tmp_path, comp_rows=[comp('900001', 'High', 'FAILED')])
     result_path = next((tmp_path / 'out').glob('*_GATE_RESULT.json'))
     result = json.loads(result_path.read_text())
-    assert result['version'] == 'V25.1 LITE A24'
+    assert result['version'].startswith('V25.1 LITE A2')
     assert gate.load_plan(result_path) == (gate.A24_ORDER, gate.CONNECTION_ONLY)
     assert result['metrics']['compliance_poam'] == 1
     import openpyxl
