@@ -1,15 +1,16 @@
-# FORGE Lite: current status (2026-12-28 12:30 UTC), V25.1 LITE A25E
+# FORGE Lite: current status (2026-12-28 13:45 UTC), V25.1 LITE A25G
 
 The shared source of truth for Claude, ChatGPT and Gemini. Read this first.
 
-## Latest Dev box result (A25C, 2026-12-28 06:39 ET): `docs/reviews/2026-12-28_devbox_A25C_run.md`
-- Gate PASS 102/102, privacy on, macros off. **Refresh All 121.3 s** (A22 ~1158 s). T1 129 s.
-- Exact, order-sensitive parity in real Excel: 0 differing cells in T1/T2/T3 on all four sheets.
-- The amber CF rule had failed on every build since A16 (0x8002000F, Operator missing). Fixed in a25d;
-  the gate now requires it.
-- Since then: A25D (CF fix) and A25E (ChatGPT's column-wise route-first M, PR #10, replayed by Claude). 74/74.
-- **Next Dev runs:** (1) mirror on A25E, the same command; (2) the edge fixture with
-  `-InputDir C:\ACAS\FORGE_A14\testdata\FORGE_A25_EDGE\inputs` (7 rows; first native check of the SC date parser).
+## Latest Dev results
+- **A25C (06:39 ET):** gate PASS 102/102, Refresh All 121 s (A22 ~1158 s), exact parity 0 cells. Best measured version.
+- **A25E (07:20 / 08:20 ET):** ChatGPT's column-wise A25 is **about 13 times slower natively** (Vuln 828 s vs 51 s;
+  the gate stalled). **Withdrawn**; A25F = A25D's M. ChatGPT is investigating the root cause (patch in
+  history/withdrawn/). Any future speed PR needs a native A/B timing plan.
+- The edge fixture (7 rows) passed natively except NBSP in POAMRowKey, fixed in **A25G**. Confirmed natively: Security
+  Center dates in M, alias fallbacks, sorted host lists, the amber CF rule.
+- Write-ups: `docs/reviews/2026-12-28_devbox_A25C_run.md`, `docs/reviews/2026-12-28_devbox_A25E_runs.md`.
+- **Next Dev runs:** mirror and edge on A25G (the same two commands).
 
 ## Where we are
 - Branch `track-a/rc87-hardening`, generator `src/forge_lite.py`, patches a01–a25c in `tools/patches/`.
