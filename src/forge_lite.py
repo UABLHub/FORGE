@@ -1035,7 +1035,7 @@ _WRAP_LEFT_COLS = {"Plugin Output", "Plugin Output / Evidence", "RemediationStep
 _CENTER_COLS = {"POAM ID", "Plugin ID", "CVE", "Vulnerability Id", "Control Reference", "Severity", "CAT", "AssignedTo", "Status", "Justification", "TargetCompletion", "LastModified", "DueDate", "SLAStatus", "ActualCompletionDate", "SourceRowCount", "LifecycleState"}
 _WIDE_COLS = {"Host (IP)", "SourceFile", "SourcePath", "RouteReason"}
 _TRACE_COLS = {"FindingKey", "POAMRowKey", "EvidenceVariantKeyList", "EvidenceVariantKey", "SourceRowCount"}
-_VISUALS_SHEETS = ["Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline", "Needs Classification", "Route Reconciliation", "Raw Source", "Normalized Source", "Executive Summary Source"]
+_VISUALS_SHEETS = ["Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline", "Needs Classification", "Raw Source", "Executive Summary Source"]
 _OPERATOR_VISIBLE_SHEETS = {"Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline"}
 
 
@@ -1213,6 +1213,31 @@ def _apply_table_doctrine_com(ws, mark=None) -> None:
     return hide_failures
 
 
+def _clear_connection_only_surfaces_com(wb, mark):
+    # Python reference retains the full diagnostic snapshot, but native Excel must
+    # not refresh or display stale, static tables for unbound intermediate queries.
+    for qname, (sheet_name, table_name) in LITE_CONNECTION_ONLY_OUTPUTS.items():
+        ws = wb.Worksheets(sheet_name)
+        for idx in range(ws.ListObjects.Count, 0, -1):
+            ws.ListObjects(idx).Delete()
+        ws.UsedRange.Clear()
+        ws.Range('A1').Value = 'CONNECTION ONLY - ' + qname
+        ws.Range('A2').Value = 'No live worksheet table. Inspect the query in Power Query Editor on demand.'
+        mark('CONNECTION_ONLY_SURFACE_READY', query=qname, sheet=sheet_name)
+
+
+def _exclude_intermediate_refresh_connections_com(wb):
+    # Queries.Add normally only creates a definition. If Excel also creates an
+    # independent connection, exclude it from Refresh All (references still work).
+    names = set(LITE_CONNECTION_ONLY_OUTPUTS)
+    for conn in wb.Connections:
+        name = str(conn.Name)
+        if name in names or name in {'Query - ' + q for q in names}:
+            conn.RefreshWithRefreshAll = False
+            if bool(conn.RefreshWithRefreshAll):
+                raise RuntimeError('Intermediate connection still participates in Refresh All: ' + name)
+
+
 def _excel_com_embed_inline(xlsx_path: Path, input_dir: Path, open_after: bool=False, visible: bool=False, progress_path: Optional[Path]=None, timeout_seconds: int=300, baseline_book: Optional[Path]=None) -> Dict[str, Any]:
     """Create the native XLSM without repeated per-output refreshes.
 
@@ -1279,11 +1304,12 @@ def _excel_com_embed_inline(xlsx_path: Path, input_dir: Path, open_after: bool=F
             wb.CheckCompatibility = False
         except Exception:
             pass
-        try:
-            wb.Queries.FastCombine = True
-        except Exception:
-            pass
+        # Enforce privacy before the first native load, not only at SaveAs.
+        wb.Queries.FastCombine = False
+        if bool(wb.Queries.FastCombine):
+            raise RuntimeError('Power Query privacy could not be enabled before binding.')
         mark('WORKBOOK_OPEN_DONE', sheets=int(wb.Worksheets.Count))
+        _clear_connection_only_surfaces_com(wb, mark)
 
         queries = build_pq_queries(input_dir, baseline_book)
         mark('QUERY_EMBED_BEGIN', query_count=len(queries))
@@ -1366,6 +1392,7 @@ def _excel_com_embed_inline(xlsx_path: Path, input_dir: Path, open_after: bool=F
                     break
         if load_failures:
             raise RuntimeError('PQ output binding creation failed: ' + ' | '.join(load_failures[:10]))
+        _exclude_intermediate_refresh_connections_com(wb)
         mark('LOAD_BINDINGS_DONE', added_tables=added_tables, added_connections=added_connections)
 
         # Explicit synchronous refresh, once per table, in binding order. No RefreshAll() and
@@ -1849,6 +1876,9 @@ def excel_com_embed(xlsx_path: Path, input_dir: Path, out_dir: Path, run_id: str
             final_release = final_xlsm.with_name(final_xlsm.stem + '_PROD.xlsx')
             shutil.copy2(temp_release, final_release)
             res['release_package'] = release_package_check(final_release)
+            prod_pq_gate = validate_native_pq_package(final_release, OUTPUT_LOADS)
+            res['release_package']['native_pq_package_gate'] = prod_pq_gate
+            res['release_package']['ok'] = bool(res['release_package']['ok'] and prod_pq_gate['status'] == 'PASS')
         else:
             res['release_package'] = {'path': str(temp_release), 'exists': False, 'ok': False}
         res['vbaProject.bin'] = has_vba
@@ -3033,19 +3063,23 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A23'
-BUILD_NAME = 'FORGE Lite V25.1 A23 - Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
+VERSION = 'V25.1 LITE A24'
+BUILD_NAME = 'FORGE Lite V25.1 A24 - connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A23'
+DISPLAY_VERSION = 'V25.1 A24'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
-LITE_OUTPUT_LOADS = {'qry_RawSource': ('Raw Source', 'tblRawSource'), 'qry_NormalizedSource': ('Normalized Source', 'tblNormalizedSource'), 'qry_NeedsClassification': ('Needs Classification', 'tblNeedsClassification'), 'qry_VulnerabilityPOAM': ('Vulnerability POAM', 'tblVulnerabilityPOAM'), 'qry_CompliancePOAM': ('Compliance POAM', 'tblCompliancePOAM'), 'qry_ApplicationPOAM': ('Application POAM', 'tblApplicationPOAM'), 'qry_ComplianceBaseline': ('Compliance Baseline', 'tblComplianceBaseline'), 'qry_RouteReconciliation': ('Route Reconciliation', 'tblRouteReconciliation')}
+LITE_OUTPUT_LOADS = {'qry_RawSource': ('Raw Source', 'tblRawSource'), 'qry_NeedsClassification': ('Needs Classification', 'tblNeedsClassification'), 'qry_VulnerabilityPOAM': ('Vulnerability POAM', 'tblVulnerabilityPOAM'), 'qry_CompliancePOAM': ('Compliance POAM', 'tblCompliancePOAM'), 'qry_ApplicationPOAM': ('Application POAM', 'tblApplicationPOAM'), 'qry_ComplianceBaseline': ('Compliance Baseline', 'tblComplianceBaseline')}
 # qry_ExecutiveSummarySource is intentionally NOT bound to a live table here. Every synchronous
 # refresh attempt hangs indefinitely regardless of dependency order or M-code complexity, and the
 # root cause hasn't been reproducible outside real interactive Excel. The Executive Summary Source
 # sheet is already correctly populated with the same numbers by the Python static build, so this
 # only costs "live-refreshable in Excel" for that one sheet, not correctness right now.
+LITE_CONNECTION_ONLY_OUTPUTS = {
+    'qry_NormalizedSource': ('Normalized Source', 'tblNormalizedSource'),
+    'qry_RouteReconciliation': ('Route Reconciliation', 'tblRouteReconciliation'),
+}
 OUTPUT_LOADS = LITE_OUTPUT_LOADS
 OPERATOR_REBUILD_MAP = {}
 _LITE_REMEDIATION_ALIASES = ('RemediationSteps', 'Remediation Steps', 'Steps to Remediate', 'Remediation', 'Solution', 'Recommendation', 'Recommended Remediation', 'Recommended Fix', 'Fix Recommendation', 'Remediation Guidance', 'Resolution', 'Corrective Action', 'Action Required', 'Workaround', 'Fix Text', 'STIG Fix Text', 'Fix', 'Vendor Solution', 'Mitigation', 'Mitigation Steps', 'Required Action')
@@ -3250,7 +3284,7 @@ def _repair_and_validate_pq_formulas(queries: Dict[str, str]) -> Dict[str, str]:
         formula = prefix[:last_non_ws + 1] + ',' + prefix[last_non_ws + 1:] + formula[pos:]
     out[name] = formula
 
-    required = set(OUTPUT_LOADS) | {
+    required = set(OUTPUT_LOADS) | set(LITE_CONNECTION_ONLY_OUTPUTS) | {
         'fxSafeText', 'fxRecordFieldOrDefault', 'fxFirstField', 'fxNormalizeSeverity',
         'fxNormalizeCAT', 'fxNormalizeStatus', 'fxInferRemediation'
     }
@@ -3402,7 +3436,7 @@ in Output'''
     # Source Pivot eliminated: it was a pure passthrough of NormalizedSource with zero
     # functional transformation, and was the source of three separate real bugs this
     # session (query re-evaluation hang, hidden-sheet visuals painting hang, Formula
-    # Firewall trigger). Every former consumer now reads tblNormalizedSource directly.
+    # Firewall trigger). Every former consumer now references qry_NormalizedSource directly.
     out.pop('qry_SourcePivot', None)
     return _repair_and_validate_pq_formulas(out)
 _add_lite_summary_v25_engine = _add_lite_summary_v25_engine
@@ -3412,6 +3446,19 @@ def add_lite_summary(wb: Workbook, data: Dict[str, List[Dict[str, Any]]], run_id
     ws = wb['Executive Summary']
     ws['A1'] = f'FORGE Lite {DISPLAY_VERSION} Executive Summary'
     ws['A2'] = 'Federated Operational Remediation Governance Engine — full V25 normalization/routing engine in the Lite single-run distribution profile'
+    ws['A44'] = 'PQ Refresh Tracker - loaded table health (not a parity verdict)'
+    for r, (q, (sheet, table)) in enumerate(LITE_OUTPUT_LOADS.items(), start=46):
+        ws.cell(r, 1).value = q
+        ws.cell(r, 2).value = sheet + ' / ' + table
+        ws.cell(r, 3).value = f'=IFERROR(ROWS({table}[#All])-1,"NOT LOADED")'
+        ws.cell(r, 4).value = 'Physical table rows'
+        ws.cell(r, 5).value = f'=IF(ISNUMBER(C{r}),"LOADED","CHECK PQ")'
+    for r, (q, (sheet, _table)) in enumerate(LITE_CONNECTION_ONLY_OUTPUTS.items(), start=52):
+        for c, value in enumerate((q, sheet, 'CONNECTION ONLY', 'Inspect query on demand', 'NOT A LOAD'), start=1):
+            ws.cell(r, c).value = value
+    for c, value in enumerate(('qry_ExecutiveSummarySource', 'Executive Summary Source', 'STATIC SNAPSHOT', 'Live summary pending', 'NOT A LOAD'), start=1):
+        ws.cell(54, c).value = value
+    ws['H45'] = '=IF(COUNTIF(E46:E51,"CHECK PQ")=0,"LOADED TABLES PRESENT","CHECK PQ")'
 _create_base_workbook_v25_engine = _create_base_workbook_v25_engine
 
 def create_base_workbook(data: Dict[str, List[Dict[str, Any]]], manifest: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], run_id: str, environment: str, system_owner: str, isso_issm: str, baseline_seed: Optional[List[Dict[str, Any]]]=None) -> Workbook:
@@ -3466,6 +3513,8 @@ def build_static_workbook(args) -> Tuple[Path, Dict[str, Any]]:
     metrics['pq_query_count'] = len(build_pq_queries(Path(local_args.input_dir)))
     metrics['visible_sheets'] = list(VISIBLE_SHEETS)
     metrics['hidden_support_sheets'] = list(HIDDEN_SHEETS)
+    metrics['loaded_query_outputs'] = {q: list(target) for q, target in LITE_OUTPUT_LOADS.items()}
+    metrics['connection_only_queries'] = {q: list(target) for q, target in LITE_CONNECTION_ONLY_OUTPUTS.items()}
     return (xlsx, metrics)
 
 
@@ -3608,6 +3657,7 @@ def validate_native_pq_package(workbook_path: Path, required_outputs: Dict[str, 
         # Mashup package exists -- now verify every required output actually has a real,
         # matching binding chain: sheet -> table -> QueryTable -> connection -> query name.
         connections: Dict[str, str] = {}
+        conn_root = None
         if "xl/connections.xml" in names:
             try:
                 conn_root = ET.fromstring(z.read("xl/connections.xml"))
@@ -3620,6 +3670,18 @@ def validate_native_pq_package(workbook_path: Path, required_outputs: Dict[str, 
             except Exception as exc:
                 result["errors"].append(f"connections.xml parse error: {exc}")
         sheet_parts = _forge_sheet_parts(z)
+        for retired_q, (retired_sheet, retired_table) in LITE_CONNECTION_ONLY_OUTPUTS.items():
+            if retired_q in required_outputs:
+                continue
+            part = sheet_parts.get(retired_sheet)
+            if part and any(rel["type"].lower().endswith("/table") for rel in _forge_relationships(z, part)):
+                result["errors"].append(f"Connection-only diagnostic sheet still has a table: {retired_sheet}.")
+            if conn_root is not None:
+                for conn in conn_root.findall(f".//{{{_SS_NS}}}connection"):
+                    connection_text = connections.get(conn.attrib.get("id", ""), "")
+                    if re.search(r"(?<![A-Za-z0-9_])" + re.escape(retired_q) + r"(?![A-Za-z0-9_])", connection_text, flags=re.I):
+                        if conn.attrib.get("refreshWithRefreshAll", "1").lower() not in ("0", "false"):
+                            result["errors"].append(f"Connection-only query independently participates in Refresh All: {retired_q}.")
         for query_name, (sheet_name, table_name) in required_outputs.items():
             binding: Dict[str, Any] = {"query": query_name, "sheet": sheet_name, "table": table_name, "valid": False}
             sheet_part = sheet_parts.get(sheet_name, "")
@@ -3832,7 +3894,7 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["visible_sheets"] = list(VISIBLE_SHEETS)
     q = build_pq_queries(Path("."))
     checks["pq_query_count"] = len(q)
-    checks["required_queries_present"] = all(name in q for name in LITE_OUTPUT_LOADS)
+    checks["required_queries_present"] = all(name in q for name in (*LITE_OUTPUT_LOADS, *LITE_CONNECTION_ONLY_OUTPUTS))
     checks["vba_thisworkbook_present"] = bool(vba_thisworkbook().strip())
     vba = vba_standard_module()
     checks["vba_color_event_target_present"] = "FORGE_ColorControlledCell" in vba
@@ -3844,7 +3906,7 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["vulnerability_poam_schema_contract"] = all(h in q.get("qry_VulnerabilityPOAM", "") for h in ["POAM ID","Plugin ID","CVE","Synopsis","RemediationSteps","FindingKey","POAMRowKey"])
     comp_q = q.get("qry_CompliancePOAM", "")
     checks["compliance_poam_reads_normalized_query"] = "Src = qry_NormalizedSource" in comp_q and "tblNormalizedSource" not in comp_q
-    loaded_tables = [tbl for (_sheet, tbl) in LITE_OUTPUT_LOADS.values()]
+    loaded_tables = [tbl for (_sheet, tbl) in (*LITE_OUTPUT_LOADS.values(), *LITE_CONNECTION_ONLY_OUTPUTS.values())]
     readers = sorted(f"{name}->{tbl}" for name, body in q.items() for tbl in loaded_tables if f'Name="{tbl}"' in body)
     checks["no_query_reads_a_loaded_output_table"] = not readers
     if readers:
