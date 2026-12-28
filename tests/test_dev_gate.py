@@ -21,7 +21,7 @@ def good_report(rows=None):
             "tests": {"T1_refresh_in_order": steps, "T2_clear_save_reopen_refresh": [dict(s) for s in steps],
                       "T2_counts_after_clear": {q: 0 for q, _, _ in gate.ORDER},
                       "T3_refresh_all": {"seconds": 30, "still_refreshing": [], "probe_errors": [], "counts": {q: rows.get(q, 0) for q, _, _ in gate.ORDER}},
-                      "conditional_formatting": {"Compliance POAM!CAT": {"count": 4, "formulas": []}}}}
+                      "conditional_formatting": {"Compliance POAM!CAT": {"count": 5, "formulas": ['="CAT I"', '=AND(L2<>"",NOT(OR(L2="CAT I",L2="CAT II")))']}}}}
 
 
 def failed(rep, exp=EXP):

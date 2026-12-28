@@ -1190,7 +1190,19 @@ def _apply_table_doctrine_com(ws, mark=None) -> None:
                 prior_style = app.ReferenceStyle
                 try:
                     app.ReferenceStyle = -4150
-                    fb = cf_rng.FormatConditions.Add(Type=2, Formula1=f'=AND(RC<>"",NOT(OR({allowed_expr})))')
+                    fb_formula = f'=AND(RC<>"",NOT(OR({allowed_expr})))'
+                    fb, fb_errors = None, []
+                    # a25d: pass Operator (ignored for xlExpression); late-bound COM cannot skip it.
+                    for fb_try in (lambda: cf_rng.FormatConditions.Add(Type=2, Operator=3, Formula1=fb_formula),
+                                   lambda: cf_rng.FormatConditions.Add(2, 3, fb_formula),
+                                   lambda: cf_rng.FormatConditions.Add(Type=2, Formula1=fb_formula)):
+                        try:
+                            fb = fb_try()
+                            break
+                        except Exception as fb_try_exc:
+                            fb_errors.append(str(fb_try_exc)[:160])
+                    if fb is None:
+                        raise RuntimeError('all FormatConditions.Add forms failed: ' + ' | '.join(fb_errors))
                     fb.Interior.Color = _colorref(0xFFF2CC)
                     fb.Font.Color = _colorref(0x7F6000)
                 except Exception as fb_exc:
@@ -3110,10 +3122,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A25C'
-BUILD_NAME = 'FORGE Lite V25.1 A25C - PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
+VERSION = 'V25.1 LITE A25D'
+BUILD_NAME = 'FORGE Lite V25.1 A25D - amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A25C'
+DISPLAY_VERSION = 'V25.1 A25D'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3993,6 +4005,7 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["macro_free_prod_release_saved"] = "FileFormat=51" in inspect.getsource(_excel_com_embed_inline)
     checks["date_columns_formatted_in_build"] = "NumberFormat = 'yyyy-mm-dd'" in inspect.getsource(_apply_table_doctrine_com)
     checks["cf_fallback_independent_of_active_cell"] = "app.ReferenceStyle = -4150" in _vis_src and ".Select()" not in _vis_src
+    checks["cf_fallback_passes_operator"] = "Add(Type=2, Operator=3, Formula1=fb_formula)" in _vis_src
     checks["pq_list_joins_sorted_like_python"] = all(
         "List.Sort(" in q.get(n, "") and "Comparer.Ordinal" in q.get(n, "")
         for n in ("fxHostIPJoin", "fxTextJoin"))

@@ -520,6 +520,9 @@ def verdict(rep, expected, table_budget, total_budget, order=ORDER, retired=(), 
         check_parity(rep.get("parity"), rep.get("excel_snapshot_after", "?"))
     for k, v in rep["tests"].get("conditional_formatting", {}).items():
         add(f"conditional formatting on {k}", isinstance(v, dict) and v.get("count", 0) > 0, json.dumps(v)[:200])
+        # a25d: the amber 'unexpected value' fallback rule must exist too; it silently failed A16-A25C.
+        add(f"amber unexpected-value rule on {k}",
+            isinstance(v, dict) and any("NOT(OR(" in str(f).upper() for f in v.get("formulas", [])), json.dumps(v)[:200])
     for e in rep.get("errors", []):
         add("no script error", False, e[:200])
     return checks
