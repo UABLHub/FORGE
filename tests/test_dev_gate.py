@@ -15,6 +15,9 @@ def good_report(rows=None):
     steps = [{"query": q, "seconds": 3.0, "rows": rows.get(q, 0), "error": ""} for q, _, _ in gate.ORDER]
     return {"environment": {"macros": "disabled (prod-like)", "fast_combine_under_test": False}, "errors": [],
             "expected_source": "x_GATE_RESULT.json",
+            "parity": {q: {"columns": ["POAMRowKey"], "python_rows": 1, "power_query_rows": 1, "only_python": 0,
+                           "only_power_query": 0, "sample_only_python": [], "sample_only_power_query": []}
+                       for q in gate.PARITY_SHEETS},
             "tests": {"T1_refresh_in_order": steps, "T2_clear_save_reopen_refresh": [dict(s) for s in steps],
                       "T2_counts_after_clear": {q: 0 for q, _, _ in gate.ORDER},
                       "T3_refresh_all": {"seconds": 30, "still_refreshing": [], "probe_errors": [], "counts": {q: rows.get(q, 0) for q, _, _ in gate.ORDER}},
@@ -61,3 +64,33 @@ def test_clear_that_leaves_data_fails():
     rep = good_report()
     rep["tests"]["T2_counts_after_clear"]["qry_CompliancePOAM"] = 7
     assert "Clear leaves no data in query tables" in failed(rep)
+
+
+def test_missing_python_reference_fails():
+    rep = good_report()
+    rep.pop("parity")
+    assert "Python reference found for row-by-row parity" in failed(rep)
+
+
+def test_parity_detects_a_changed_cell(tmp_path):
+    import openpyxl
+    ref = tmp_path / "X_PYTHON_REFERENCE.xlsx"
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    hdr = ["POAMRowKey", "Host (IP)", "Severity", "CAT", "DueDate", "LastModified"]
+    data = [["k1", "hostA", "High", "CAT II", "2026-04-01", "x"], ["k2", "hostB", "Medium", "CAT III", "", "y"]]
+    for sheet in gate.PARITY_SHEETS.values():
+        ws = wb.create_sheet(sheet)
+        ws.append(hdr)
+        for r in data:
+            ws.append(r)
+    wb.save(ref)
+    import datetime as dt
+    excel_rows = [["k1", "hostA", "High", "CAT II", dt.datetime(2026, 4, 1), "other"], ["k2", "hostB", "Medium", "CAT III", None, "z"]]
+    snap = {q: {"header": hdr, "rows": [list(r) for r in excel_rows]} for q in gate.PARITY_SHEETS}
+    same = gate.compare_parity(snap, ref)
+    assert all(r["only_python"] == 0 and r["only_power_query"] == 0 for r in same.values()), same
+    snap["qry_CompliancePOAM"]["rows"][0][3] = "CAT I"
+    diff = gate.compare_parity(snap, ref)
+    assert diff["qry_CompliancePOAM"]["only_python"] == 1 and diff["qry_CompliancePOAM"]["only_power_query"] == 1
+    assert diff["qry_VulnerabilityPOAM"]["only_python"] == 0

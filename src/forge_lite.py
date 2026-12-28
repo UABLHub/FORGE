@@ -3026,10 +3026,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A14'
-BUILD_NAME = 'FORGE Lite V25.1 A14 - Track A on rc87: macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
+VERSION = 'V25.1 LITE A16'
+BUILD_NAME = 'FORGE Lite V25.1 A16 - Track A on rc87: --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered once; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A14'
+DISPLAY_VERSION = 'V25.1 A16'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline']
 HIDDEN_SHEETS = ['Executive Summary Source', 'Needs Classification', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3917,6 +3917,7 @@ def main():
     ap.add_argument('--system-owner', default='')
     ap.add_argument('--isso-issm', default='')
     ap.add_argument('--static-fallback', action='store_true', help='Allow non-production static XLSX fallback when native XLSM/PQ/VBA cannot be produced.')
+    ap.add_argument('--static-only', action='store_true', help='Build the static XLSX only and never start Excel (tests, Linux). Implies --static-fallback.')
     ap.add_argument('--open-after-complete', action='store_true')
     ap.add_argument('--visible', action='store_true', help='Show Excel during COM PreBake.')
     ap.add_argument('--com-timeout', type=int, default=300)
@@ -3924,7 +3925,11 @@ def main():
     integrity = _clean_build_integrity_gate()
     xlsx, metrics = build_static_workbook(args)
     metrics["clean_build_integrity"] = integrity
-    com_result = excel_com_embed(xlsx, Path(args.input_dir), Path(args.out_dir), args.run_id, args.open_after_complete, args.visible, args.com_timeout, Path(metrics['baseline_book']) if metrics.get('baseline_book') else None)
+    if getattr(args, 'static_only', False):
+        args.static_fallback = True
+        com_result = {'attempted': False, 'success': False, 'status': 'SKIPPED', 'reason': '--static-only: Excel build not attempted'}
+    else:
+        com_result = excel_com_embed(xlsx, Path(args.input_dir), Path(args.out_dir), args.run_id, args.open_after_complete, args.visible, args.com_timeout, Path(metrics['baseline_book']) if metrics.get('baseline_book') else None)
     final_path = com_result.get('xlsm') if com_result.get('success') else str(xlsx)
     release_blockers = list(integrity["release_blockers"])
     if not com_result.get('success'):
@@ -3951,6 +3956,13 @@ def main():
             metrics['state_commit_error'] = str(exc)
             release_blockers = sorted(set(release_blockers + ["baseline_state_commit_failed"]))
             release_status = "NOT_RELEASABLE"
+    if com_result.get('success'):
+        try:
+            py_ref = Path(args.out_dir) / f"FORGE_{VERSION.replace('.', '_').replace(' ', '_')}_{args.run_id}_PYTHON_REFERENCE.xlsx"
+            shutil.copy2(xlsx, py_ref)
+            com_result['python_reference'] = str(py_ref)
+        except Exception as exc:
+            com_result['python_reference_error'] = str(exc)[:300]
     if not com_result.get('success') and args.static_fallback:
         out_static = Path(args.out_dir) / f"FORGE_{VERSION.replace('.', '_').replace(' ', '_')}_{args.run_id}_STATIC-FALLBACK.xlsx"
         if out_static.exists():

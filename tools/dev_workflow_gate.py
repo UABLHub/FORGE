@@ -20,6 +20,8 @@ Tests, in the order an operator works:
   T1  refresh each query in dependency order
   T2  clear every query table (select the data, press Delete), save, close, reopen, refresh in order
   T3  Refresh All, wait for every table, and check that nothing is still refreshing
+  P   compare the refreshed POAM and Baseline rows with the build's *_PYTHON_REFERENCE.xlsx,
+      column by column (POAMRowKey, Host (IP), Severity, CAT, DueDate, Status, Cross Reference, ...)
 
 Pass rules:
   - every table refreshes without error, inside --table-budget seconds
@@ -50,6 +52,53 @@ ORDER = [
 ]
 OPERATOR_SHEETS = ["Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline"]
 CF_COLUMNS = ["Severity", "CAT", "Status", "SLAStatus"]
+# Python-vs-Power-Query parity: these sheets, compared on these columns where present.
+PARITY_SHEETS = {"qry_VulnerabilityPOAM": "Vulnerability POAM", "qry_CompliancePOAM": "Compliance POAM",
+                 "qry_ApplicationPOAM": "Application POAM", "qry_ComplianceBaseline": "Compliance Baseline"}
+PARITY_COLUMNS = ["POAMRowKey", "FindingKey", "Plugin ID", "Host (IP)", "Severity", "CAT", "DueDate", "Status",
+                  "Cross Reference", "CAT Source Field", "Scanner Result", "Scanner Result Validation"]
+
+
+def norm_cell(v):
+    if v is None:
+        return ""
+    if hasattr(v, "year") and hasattr(v, "month"):
+        return f"{v.year:04d}-{v.month:02d}-{v.day:02d}"
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    t = str(v).strip()
+    if len(t) >= 10 and t[4] == "-" and t[7] == "-" and t[:4].isdigit():
+        return t[:10]
+    return t
+
+
+def parity_rows(header, rows, cols):
+    idx = [header.index(c) for c in cols]
+    return sorted(tuple(norm_cell(r[i]) for i in idx) for r in rows if any(v not in (None, "") for v in r))
+
+
+def compare_parity(excel_snap, reference_path):
+    """Compare Excel tables after refresh with the Python reference workbook, column by column."""
+    import collections
+    import openpyxl
+    out = {}
+    wb = openpyxl.load_workbook(reference_path, read_only=True, data_only=True)
+    for q, sheet in PARITY_SHEETS.items():
+        snap = excel_snap.get(q)
+        if not isinstance(snap, dict) or sheet not in wb.sheetnames:
+            out[q] = {"error": "missing in Excel snapshot or Python reference"}
+            continue
+        ref = list(wb[sheet].iter_rows(values_only=True))
+        ref_hdr = [str(h or "") for h in (ref[0] if ref else [])]
+        cols = [c for c in PARITY_COLUMNS if c in snap["header"] and c in ref_hdr]
+        a = collections.Counter(parity_rows(ref_hdr, ref[1:], cols))
+        b = collections.Counter(parity_rows(snap["header"], snap["rows"], cols))
+        only_py, only_pq = list((a - b).elements()), list((b - a).elements())
+        out[q] = {"columns": cols, "python_rows": sum(a.values()), "power_query_rows": sum(b.values()),
+                  "only_python": len(only_py), "only_power_query": len(only_pq),
+                  "sample_only_python": [dict(zip(cols, r)) for r in only_py[:3]],
+                  "sample_only_power_query": [dict(zip(cols, r)) for r in only_pq[:3]]}
+    return out
 # Python build metric -> query whose loaded table should hold that many rows.
 EXPECTED_FROM_METRICS = {
     "qry_RawSource": "source_rows",
@@ -59,6 +108,16 @@ EXPECTED_FROM_METRICS = {
     "qry_ApplicationPOAM": "application_poam",
     "qry_ComplianceBaseline": "compliance_baseline_seed_merge_estimate",
 }
+
+
+def find_reference(src: Path, explicit: str):
+    if explicit:
+        p = Path(explicit).resolve()
+        return str(p) if p.exists() else None
+    base = src.stem.split("_STATIC")[0]
+    base = base[:-5] if base.endswith("_PROD") else base
+    cands = sorted(src.parent.glob(base + "*_PYTHON_REFERENCE.xlsx"))
+    return str(cands[-1]) if cands else None
 
 
 def find_expected(src: Path, explicit: str):
@@ -242,6 +301,22 @@ def child(cfg_path):
                    "probe_errors": probe_errors, "counts": counts(wb)})
         report["tests"]["T3_refresh_all"] = t3
         save_report()
+        mark("SNAPSHOT")
+        snap = {}
+        for q, sheet in PARITY_SHEETS.items():
+            tbl = next(t for qq, _, t in ORDER if qq == q)
+            try:
+                lo = table(wb, sheet, tbl)
+                hdr = [str(h or "") for h in (lo.HeaderRowRange.Value[0] if lo.HeaderRowRange is not None else [])]
+                body = lo.DataBodyRange
+                vals = [] if body is None else body.Value
+                if vals and not isinstance(vals[0], tuple):
+                    vals = (vals,)
+                snap[q] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
+            except Exception as exc:
+                snap[q] = f"ERROR {exc}"
+        report["excel_snapshot"] = snap
+        save_report()
         mark("DONE")
     except Exception as exc:
         report["errors"].append(str(exc))
@@ -304,6 +379,16 @@ def verdict(rep, expected, table_budget, total_budget):
                 add(f"T3 {q} rows equal Python build", n == exp, f"{n} vs {exp}")
     else:
         add("T3 Refresh All completed", False, t3.get("error", "did not run"))
+    parity = rep.get("parity")
+    if parity is None:
+        add("Python reference found for row-by-row parity", False, "no *_PYTHON_REFERENCE.xlsx next to the workbook; pass --python-reference")
+    else:
+        for q, r in parity.items():
+            if "error" in r:
+                add(f"parity {q}", False, r["error"])
+                continue
+            add(f"parity {q} rows match Python ({', '.join(r['columns'])})", r["only_python"] == 0 and r["only_power_query"] == 0,
+                f"only in Python {r['only_python']}, only in Power Query {r['only_power_query']}; e.g. {json.dumps(r['sample_only_python'][:1] + r['sample_only_power_query'][:1])[:300]}")
     for k, v in rep["tests"].get("conditional_formatting", {}).items():
         add(f"conditional formatting on {k}", isinstance(v, dict) and v.get("count", 0) > 0, json.dumps(v)[:200])
     for e in rep.get("errors", []):
@@ -318,6 +403,7 @@ def main():
     ap = argparse.ArgumentParser(description="FORGE Dev-box operator workflow gate")
     ap.add_argument("--workbook", required=True)
     ap.add_argument("--expected", default="", help="the build's *_GATE_RESULT.json (found next to the workbook if omitted)")
+    ap.add_argument("--python-reference", default="", help="the build's *_PYTHON_REFERENCE.xlsx (found next to the workbook if omitted)")
     ap.add_argument("--table-budget", type=int, default=180, help="max seconds per table refresh")
     ap.add_argument("--total-budget", type=int, default=900, help="max seconds for Refresh All")
     ap.add_argument("--inactivity", type=int, default=600, help="kill Excel after this many seconds with no progress")
@@ -361,6 +447,14 @@ def main():
     rep = json.loads(Path(cfg["result"]).read_text(encoding="utf-8")) if Path(cfg["result"]).exists() else {"tests": {}, "errors": [], "environment": {}}
     rep["expected_source"] = expected_src
     rep["expected_counts"] = expected
+    ref = find_reference(src, a.python_reference)
+    rep["python_reference"] = ref
+    if ref and isinstance(rep.get("excel_snapshot"), dict) and rep["excel_snapshot"]:
+        try:
+            rep["parity"] = compare_parity(rep["excel_snapshot"], ref)
+        except Exception as exc:
+            rep["parity"] = {"all": {"error": f"parity compare failed: {exc}"}}
+    rep.pop("excel_snapshot", None)
     if stalled:
         if last_stage in ("QUIT", "DONE"):
             rep.setdefault("notes", []).append("Excel hung while quitting after the tests finished; the tests themselves completed.")
@@ -386,6 +480,11 @@ def main():
         lines.append("")
     t3 = rep["tests"].get("T3_refresh_all", {})
     lines += ["## T3 Refresh All", "", f"{t3.get('seconds')}s; still refreshing: {t3.get('still_refreshing')}; counts: {json.dumps(t3.get('counts'))}", ""]
+    lines += ["## Python vs Power Query parity", "", f"Reference: {rep.get('python_reference')}", "",
+              "| Table | Python rows | Power Query rows | Only in Python | Only in Power Query |", "| --- | --- | --- | --- | --- |"]
+    for q, r in (rep.get("parity") or {}).items():
+        lines.append(f"| {q} | {r.get('python_rows')} | {r.get('power_query_rows')} | {r.get('only_python')} | {r.get('only_power_query')} |")
+    lines.append("")
     lines += ["## Failed checks", ""] + [f"- {c['check']}: {c['detail']}" for c in failed] + [""]
     lines += [f"- note: {n}" for n in rep.get("notes", [])]
     Path(str(copy) + ".workflow_gate.md").write_text("\n".join(lines), encoding="utf-8")

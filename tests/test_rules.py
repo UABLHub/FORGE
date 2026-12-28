@@ -58,7 +58,7 @@ def run_build(tmp_path, comp_rows=(), vuln_rows=()):
     if vuln_rows:
         write_csv(inp / "vuln.csv", VULN_HEADERS, vuln_rows)
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
-                        "--run-id", "T01", "--environment", "TEST", "--static-fallback"],
+                        "--run-id", "T01", "--environment", "TEST", "--static-only"],
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     xlsx = next(out.glob("*STATIC-FALLBACK.xlsx"))
@@ -169,7 +169,7 @@ def run_sc_build(tmp_path, rows):
     inp = tmp_path / "in"; out = tmp_path / "out"; inp.mkdir()
     write_csv(inp / "acas_export.csv", SC_HEADERS, rows)
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
-                        "--run-id", "T01", "--environment", "TEST", "--static-fallback"],
+                        "--run-id", "T01", "--environment", "TEST", "--static-only"],
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     wb = openpyxl.load_workbook(next(out.glob("*STATIC-FALLBACK.xlsx")), read_only=True, data_only=True)
@@ -365,7 +365,7 @@ def test_manual_state_upgrade_in_static_prebake(tmp_path):
     write_csv(inp / "compliance.csv", COMP_HEADERS, [raw])
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
                         "--baseline-book", str(baseline), "--run-id", "UPGRADE", "--environment", "TEST",
-                        "--static-fallback"], capture_output=True, text=True, timeout=600)
+                        "--static-only"], capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     wb = openpyxl.load_workbook(next(out.glob("*STATIC-FALLBACK.xlsx")), read_only=True, data_only=True)
     def first(sheet):
