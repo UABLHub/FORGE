@@ -98,13 +98,22 @@ def test_formulas_present_and_point_at_real_tables(mirror):
             assert tbl in g.ES_ALLOWED_TABLES
             assert tbl in cols, f"{tbl} is not a table in the workbook"
             if col in optional:
-                assert f.count("IFERROR(") >= 1, f"optional input {col} must be IFERROR-guarded: {f}"
+                # a27c (RC2): the inputs are integrated, so a missing column must show as #REF! (fail
+                # closed), never as an IFERROR 0. RC1 required the guard; that expectation is reversed.
+                assert "IFERROR(" not in f, f"input {col} must not be IFERROR-guarded: {f}"
             elif tbl == "tblRawSource":
                 assert f'"{col}"' in m_raw, f"qry_RawSource does not emit {col}"
             else:
                 assert col in cols[tbl], f"{tbl} has no column {col}"
-        # direct structured references become #REF! when COM re-creates the tables
-        assert not re.search(r"\btbl\w+\[", re.sub(r'INDIRECT\("[^"]*"\)', "", f)), f
+        # direct structured references become #REF! when COM re-creates the tables; a27c (RC2): only the
+        # six exact distinct counts use them (non-volatile), and the native build re-applies them.
+        if r["MetricKey"] in g.A27C_DIRECT_METRIC_KEYS:
+            assert "INDIRECT(" not in f and "COUNTIF" not in f, f
+            for tbl, col in re.findall(r"\b(tbl\w+)\[([^\]]+)\]", f):
+                seen_tables.add(tbl)
+                assert tbl in g.ES_ALLOWED_TABLES and col in cols[tbl], (tbl, col)
+        else:
+            assert not re.search(r"\btbl\w+\[", re.sub(r'INDIRECT\("[^"]*"\)', "", f)), f
     assert seen_tables == set(g.ES_ALLOWED_TABLES)
     assert [ws.cell(r, 1).value for r in range(46, 52)] == list(g.LITE_OUTPUT_LOADS)
     assert ws["C52"].value == "CONNECTION ONLY" and ws["C53"].value == "CONNECTION ONLY"
@@ -295,9 +304,11 @@ def test_awkward_values_and_optional_inputs_match_in_both_lanes(tmp_path, monkey
     assert py["manual.no_longer_detected"] == 2
     assert py["workload.source_files"] == 2 and py["workload.source_rows"] == 8
     assert py["vulnerability.open_rows.high"] == 6                   # "high" counts (case-insensitive)
-    # spreadsheet semantics, mirrored in Python: "abc" == "ABC"; the criterion "1*2" also matches "1x2"
-    # (so a Plugin ID holding a wildcard counts 0.5); real Plugin IDs never hold * ? ~
-    assert py["vulnerability.open_plugins"] == 5.5
+    # a27c (RC2): the business rule, not COUNTIF semantics. Open rows' Plugin IDs: 100 (twice), abc/ABC
+    # (one value, case-insensitive), 1*2 and 1x2 (two values: a * is a character, not a wildcard), 200
+    # (pending verification stays open), 400; 300 is Closed and row 9 is blank -> 6. RC1 expected 5.5,
+    # which encoded the wildcard miscount (ChatGPT M12).
+    assert py["vulnerability.open_plugins"] == 6
     assert py["compliance.open_controls"] == 1                       # CCI-000001 == cci-000001
     assert py["compliance.baseline_rows"] == 2
     assert py["quality.missing_remediation"] == 1 and py["quality.missing_host"] == 1
@@ -323,8 +334,11 @@ def gate_expectations(es):
 
 
 def strict_ok_report(exp_summary):
-    import test_a24_load_topology as topo
-    rep, exp = topo.strict_report()
+    # a27c (RC2): a complete schema report whose table counts are the ones this summary describes
+    # (the gate cross-checks the PQ tracker against its own counts).
+    import gate_fixture
+    counts = {q: exp_summary["values"][f"tracker.{t}.rows"] for t, q in gate.SUMMARY_TABLES.items()}
+    rep, exp = gate_fixture.complete_report(counts), counts
     rep["exec_summary_expected"] = exp_summary
     rep["exec_summary_by_phase"] = {p: {"calculation_mode": -4105, "calculation_state": 0, "seconds": 0.4,
                                         "values": {k: (float(v) if isinstance(v, int) else v) for k, v in exp_summary["values"].items()}}
@@ -345,7 +359,9 @@ def test_gate_passes_when_excel_equals_python_and_fails_on_a_mismatch(edge, tmp_
     assert failed_checks(rep, exp) == []
     # one wrong number after T2 fails the gate, and only that phase
     rep["exec_summary_by_phase"]["T2_clear_save_reopen_refresh"]["values"]["routing.needs_classification"] = 5.0
-    assert failed_checks(rep, exp) == ["Executive Summary live values equal Python (T2_clear_save_reopen_refresh)"]
+    # a27c: the wrong number also breaks the business rules (route exceptions, PQ tracker), same phase only
+    assert failed_checks(rep, exp) == ["Executive Summary live values equal Python (T2_clear_save_reopen_refresh)",
+                                       "Executive Summary satisfies the business rules (T2_clear_save_reopen_refresh)"]
     # an Excel error value (e.g. #REF! from a broken reference) never equals a number
     rep, exp = strict_ok_report(exp_summary)
     rep["exec_summary_by_phase"]["T3_refresh_all"]["values"]["workload.source_rows"] = -2146826265

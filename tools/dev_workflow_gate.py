@@ -3,7 +3,7 @@
 Run on the Dev Windows machine (Python + pywin32 + desktop Excel), against a workbook the
 generator just built natively:
 
-    py tools\\dev_workflow_gate.py --workbook C:\\ACAS\\Reports\\FORGE_V25_1_LITE_A24_R01_PROD.xlsx
+    py tools\\dev_workflow_gate.py --workbook C:\\ACAS\\Reports\\RUN_x\\FORGE_V25_1_LITE_A27C_R01_PROD.xlsx
 
 Test the *_PROD.xlsx: it is the macro-free file meant for prod. The .xlsm stays on Dev.
 
@@ -11,37 +11,56 @@ It works on a COPY of the workbook and never touches the original. By default th
 way prod does: macros disabled, and Power Query privacy levels enforced (FastCombine off). Pass
 --macros-on or --fast-combine only to compare against the old Dev behavior.
 
-Expected row counts come from the build's own *_GATE_RESULT.json (the Python lane). They are not
-taken from what the workbook already holds, so a build that prebaked 0 rows cannot pass. Rows are
-counted only when they hold a value: a cleared table keeps blank rows, and those don't count.
+a27c (RC2): the gate has a mandatory, versioned schema (GATE_SCHEMA). Every section below must be
+present and pass; a missing section FAILS, it never drops out of the count.
 
-Tests, in the order an operator works:
+  I   identity (before Excel starts): the build manifest (*_GATE_RESULT.json) carries provenance
+      (schema forge-build-provenance/1); the version string parses strictly; the workbook under test,
+      the Python reference and the pending companion have the SHA-256 the build recorded; the build's
+      commit is this checkout's HEAD and neither tree is dirty; the generator here has the build's
+      line-ending-normalised SHA-256; the input folder still has the build's manifest fingerprint;
+      the build itself was releasable. Any failure stops the gate before Excel opens.
   T0  open the copy; record privacy settings, table source types, conditional formatting, rows
-  T1  refresh the six loaded query tables in dependency order (A24; earlier builds have eight)
-  T2  clear every query table (select the data, press Delete), save, close, reopen, refresh in order
-  T3  Refresh All (a heartbeat keeps the watchdog informed while it runs); nothing may still be refreshing
-  P   compare every stable operator-table column with *_PYTHON_REFERENCE.xlsx after T1, T2 and T3
-  S   after T1, T2 and T3: set calculation to Automatic, CalculateFull, wait until CalculationState is
-      xlDone, then read every live Executive Summary cell and compare it with the Python lane's number
-      (metrics.executive_summary in *_GATE_RESULT.json). One mismatch fails the gate.
+  T1  refresh the six loaded query tables in dependency order
+  T2  clear every query table, save, close, reopen, refresh in order
+  T3  clear every query table and plant a sentinel in each, then Refresh All. Freshness: every
+      loaded connection has RefreshWithRefreshAll on and is bound to its query, and no sentinel
+      survives (a table Refresh All skipped keeps it), so cached values cannot pass.
+  P   after T1, T2 and T3 (each after CalculateFull and CalculationState = xlDone): every stable cell
+      of the four operator tables and Needs Classification equals *_PYTHON_REFERENCE.xlsx (exact
+      text, column order and POAM row order); Raw Source equals the Python lane's own import of the
+      same input folder row for row; Manual State MatchStatus equals the build's expectation.
+  S   after T1, T2 and T3: every live Executive Summary cell equals the Python lane's number, no
+      cell holds an Excel error (even one Python "expected"), and the values satisfy the business
+      rules (non-negative integer counts, totals equal their parts, subsets within totals, the PQ
+      tracker equals the gate's own row counts).
+  C   positive coverage (e.g. "Compliance POAM is non-empty") only for a fixture that declares it in
+      testdata/FIXTURE_COVERAGE.json (matched by input fingerprint); a valid zero-row table passes
+      when Python also says zero.
 
-Pass rules:
-  - every table refreshes without error, inside --table-budget seconds
-  - T1/T2/T3 non-blank row counts equal the Python build's counts
-  - Compliance POAM is non-empty when Python had rows
-  - T3 finishes inside --total-budget seconds
-  - Severity/CAT/Status columns carry conditional formatting
-
-Writes <copy>.workflow_gate.json and .md next to the copy. Send back the .md. The watchdog kills
-only the Excel process this script started, never one you opened yourself.
+On PASS the gate promotes the build's pending Dev companion (deferred from the build). Writes
+<copy>.workflow_gate.json and .md next to the copy. The watchdog kills only the Excel process this
+script started, never one you opened yourself.
 """
 import argparse
+import collections
+import hashlib
+import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+GATE_SCHEMA = "forge-dev-gate/2"
+PROVENANCE_SCHEMA = "forge-build-provenance/1"
+MIN_LITE_PATCH = 27
+VERSION_RE = re.compile(r"V25\.1 LITE A(\d+)([A-Z]+)")
+ROOT = Path(__file__).resolve().parents[1]
+COVERAGE_REGISTRY = ROOT / "testdata" / "FIXTURE_COVERAGE.json"
+SENTINEL = "FORGE_T3_NOT_REFRESHED"
 
 ORDER = [
     ("qry_RawSource", "Raw Source", "tblRawSource"),
@@ -56,27 +75,72 @@ ORDER = [
 # A24 defines these queries but does not bind their results to worksheets.
 CONNECTION_ONLY = [x for x in ORDER if x[0] in {"qry_NormalizedSource", "qry_RouteReconciliation"}]
 A24_ORDER = [x for x in ORDER if x not in CONNECTION_ONLY]
+LOADED_QUERIES = [q for q, _, _ in A24_ORDER]
 PHASES = ("T1_refresh_in_order", "T2_clear_save_reopen_refresh", "T3_refresh_all")
 VOLATILE_COLUMNS = {"LastModified"}
 DATE_COLUMNS = {"DueDate", "TargetCompletion", "ActualCompletionDate", "First Observed"}
 OPERATOR_SHEETS = ["Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline"]
 CF_COLUMNS = ["Severity", "CAT", "Status", "SLAStatus"]
-# Python-vs-Power-Query parity: every stable reference column on these sheets.
+# Python-vs-Power-Query cell parity against *_PYTHON_REFERENCE.xlsx: operator tables + Needs Classification.
 PARITY_SHEETS = {"qry_VulnerabilityPOAM": "Vulnerability POAM", "qry_CompliancePOAM": "Compliance POAM",
-                 "qry_ApplicationPOAM": "Application POAM", "qry_ComplianceBaseline": "Compliance Baseline"}
-# Multi-value cells: compare sorted members, retaining multiplicity.
+                 "qry_ApplicationPOAM": "Application POAM", "qry_ComplianceBaseline": "Compliance Baseline",
+                 "qry_NeedsClassification": "Needs Classification"}
+# Raw Source: the static reference holds a placeholder, so it is compared with the Python lane's import.
+RAW_QUERY = ("qry_RawSource", "Raw Source", "tblRawSource")
+RAW_DIAGNOSTIC_COLUMNS = {"ImportError"}  # message text differs by design (M: "Csv.Document failed")
+# Multi-value cells: compare sorted members, retaining multiplicity (legacy mode only).
 LIST_COLUMNS = {"Host (IP)", "EvidenceVariantKeyList"}
-# a26d: live Executive Summary (worksheet formulas) checked after every refresh phase.
 SUMMARY_SHEET = "Executive Summary"
 XL_CALC_AUTOMATIC, XL_CALC_DONE = -4105, 0
 XL_ERROR_CODES = {-2146826281: "#DIV/0!", -2146826246: "#N/A", -2146826259: "#NAME?", -2146826288: "#NULL!",
                   -2146826252: "#NUM!", -2146826265: "#REF!", -2146826273: "#VALUE!"}
+XL_ERROR_TEXT = set(XL_ERROR_CODES.values()) | {"#SPILL!", "#CALC!", "#GETTING_DATA"}
+SCHEMA_SECTIONS = ("identity", "environment", "loaded_outputs", "phases", "t3_freshness", "parity", "raw_source_parity",
+                   "input_safety", "manual_state", "conditional_formatting", "executive_summary")
+INPUT_SAFETY_KEYS = ("import_errors", "zero_source_rows", "input_files")
+SEVERITIES = ("critical", "high", "medium", "low", "info", "unknown")
+CATS = ("cat_i", "cat_ii", "cat_iii", "unknown")
+SLAS = ("overdue", "due_soon", "near_due", "on_track", "no_due_date", "closed")
+SUMMARY_TABLES = {"tblRawSource": "qry_RawSource", "tblNeedsClassification": "qry_NeedsClassification",
+                  "tblVulnerabilityPOAM": "qry_VulnerabilityPOAM", "tblCompliancePOAM": "qry_CompliancePOAM",
+                  "tblApplicationPOAM": "qry_ApplicationPOAM", "tblComplianceBaseline": "qry_ComplianceBaseline"}
+RATIO_METRICS = {"compliance.completion_by_plugin", "compliance.completion_by_control"}
+TEXT_METRICS = {"tracker.overall"} | {f"tracker.{t}.status" for t in SUMMARY_TABLES}
+REQUIRED_SUMMARY_METRICS = (
+    ["workload.source_rows", "workload.source_files", "workload.vulnerability_poam_open_rows",
+     "workload.compliance_poam_open_rows", "workload.application_poam_rows", "routing.needs_classification",
+     "routing.unclassified_flagged", "routing.route_exceptions", "routing.import_issues", "sla.overdue.all_poams",
+     "sla.due_soon.all_poams", "compliance.baseline_rows", "compliance.open_plugins", "compliance.baseline_plugins",
+     "compliance.open_controls", "compliance.baseline_controls", "vulnerability.open_plugins", "application.open_plugins",
+     "compliance.completion_by_plugin", "compliance.completion_by_control", "closure.pending_verification",
+     "closure.not_confirmed", "closure.rejected", "manual.no_longer_detected", "manual.conflict_not_applied",
+     "manual.id_changed", "input.noheader_files", "input.warning_files", "vulnerability.open_rows.listed_severities",
+     "compliance.open_rows.listed_cats", "tracker.overall"]
+    + [f"vulnerability.open_rows.{s}" for s in SEVERITIES] + [f"application.open_rows.{s}" for s in SEVERITIES]
+    + [f"compliance.open_rows.{c}" for c in CATS]
+    + [f"sla.{t}.{s}" for t in ("vulnerability", "compliance", "application", "total") for s in SLAS]
+    + [f"tracker.{t}.{k}" for t in SUMMARY_TABLES for k in ("rows", "status")])
+
+
+# ---------------------------------------------------------------- values
+def is_excel_error(v):
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int) and v in XL_ERROR_CODES:
+        return True
+    return isinstance(v, str) and v.strip().upper() in XL_ERROR_TEXT
+
+
+def excel_value(v):
+    return XL_ERROR_CODES[v] if isinstance(v, int) and not isinstance(v, bool) and v in XL_ERROR_CODES else v
 
 
 def summary_value_matches(expected, actual):
-    """Python number vs Excel value: numbers within 1e-6, text exact, Excel errors never match a number."""
-    if isinstance(actual, int) and actual in XL_ERROR_CODES:
-        actual = XL_ERROR_CODES[actual]
+    """Python value vs Excel value: numbers within 1e-6, text exact; an Excel error never matches,
+    not even when Python 'expected' the same error (a27c: correctness, not just parity)."""
+    actual = excel_value(actual)
+    if is_excel_error(actual) or is_excel_error(expected):
+        return False
     if isinstance(expected, (int, float)) and not isinstance(expected, bool):
         return isinstance(actual, (int, float)) and not isinstance(actual, bool) and abs(float(actual) - float(expected)) <= 1e-6
     return ("" if actual is None else str(actual).strip()) == ("" if expected is None else str(expected).strip())
@@ -86,11 +150,85 @@ def summary_mismatches(expected, cells, actual):
     """expected {metric: python value}, cells {metric: address}, actual {metric: Excel value}."""
     out = []
     for key, value in expected.items():
-        got = actual.get(key, "MISSING")
-        if isinstance(got, int) and got in XL_ERROR_CODES:
-            got = XL_ERROR_CODES[got]
+        got = excel_value(actual.get(key, "MISSING"))
         if not summary_value_matches(value, got):
             out.append({"metric": key, "cell": cells.get(key), "python": value, "excel": got})
+    return out
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def summary_rule_violations(values, counts=None):
+    """Business rules for the Executive Summary (independent of Python's numbers).
+
+    values {metric: value}; counts {query: rows the gate itself counted in this phase} (optional)."""
+    out = []
+    v = {k: excel_value(x) for k, x in (values or {}).items()}
+    for k, x in sorted(v.items()):
+        if is_excel_error(x):
+            out.append(f"{k} is an Excel error {x}")
+        elif k in TEXT_METRICS:
+            want = "PASS" if k == "tracker.overall" else "LOADED"
+            if str(x) != want:
+                out.append(f"{k} is {x!r}, expected {want}")
+        elif _num(x) is None:
+            out.append(f"{k} is not a number: {x!r}")
+        elif k in RATIO_METRICS:
+            if not 0.0 <= _num(x) <= 1.0:
+                out.append(f"{k} = {x} is outside 0..1")
+        elif _num(x) < 0 or abs(_num(x) - round(_num(x))) > 1e-9:
+            out.append(f"{k} = {x} is not a non-negative whole count")
+
+    def n(k):
+        return _num(v.get(k))
+
+    def same(a, parts, label):
+        if n(a) is not None and all(n(p) is not None for p in parts) and abs(n(a) - sum(n(p) for p in parts)) > 1e-9:
+            out.append(f"{label}: {a} = {n(a)} but its parts sum to {sum(n(p) for p in parts)}")
+
+    def within(a, b):
+        if n(a) is not None and n(b) is not None and n(a) > n(b) + 1e-9:
+            out.append(f"{a} = {n(a)} exceeds {b} = {n(b)}")
+
+    same("vulnerability.open_rows.listed_severities", [f"vulnerability.open_rows.{s}" for s in SEVERITIES], "severity total")
+    same("compliance.open_rows.listed_cats", [f"compliance.open_rows.{c}" for c in CATS], "CAT total")
+    for s in SLAS:
+        same(f"sla.total.{s}", [f"sla.{t}.{s}" for t in ("vulnerability", "compliance", "application")], f"SLA {s} total")
+    same("sla.overdue.all_poams", ["sla.total.overdue"], "overdue card")
+    same("sla.due_soon.all_poams", ["sla.total.due_soon"], "due-soon card")
+    same("routing.route_exceptions", ["routing.needs_classification", "routing.unclassified_flagged"], "route exceptions")
+    same("tracker.tblRawSource.rows", ["workload.source_rows"], "Raw Source tracker")
+    same("tracker.tblNeedsClassification.rows", ["routing.needs_classification"], "Needs Classification tracker")
+    same("tracker.tblComplianceBaseline.rows", ["compliance.baseline_rows"], "Baseline tracker")
+    same("tracker.tblApplicationPOAM.rows", ["workload.application_poam_rows"], "Application tracker")
+    within("vulnerability.open_rows.listed_severities", "workload.vulnerability_poam_open_rows")
+    within("compliance.open_rows.listed_cats", "workload.compliance_poam_open_rows")
+    within("workload.vulnerability_poam_open_rows", "tracker.tblVulnerabilityPOAM.rows")
+    within("workload.compliance_poam_open_rows", "tracker.tblCompliancePOAM.rows")
+    within("vulnerability.open_plugins", "workload.vulnerability_poam_open_rows")
+    within("compliance.open_plugins", "workload.compliance_poam_open_rows")
+    within("compliance.open_controls", "workload.compliance_poam_open_rows")
+    within("application.open_plugins", "workload.application_poam_rows")
+    within("compliance.baseline_plugins", "compliance.baseline_rows")
+    within("compliance.baseline_controls", "compliance.baseline_rows")
+    within("input.noheader_files", "input.warning_files")
+    within("input.warning_files", "workload.source_files")
+    within("routing.import_issues", "workload.source_files")
+    if all(n(k) is not None for k in [f"application.open_rows.{s}" for s in SEVERITIES] + ["workload.application_poam_rows"]):
+        if sum(n(f"application.open_rows.{s}") for s in SEVERITIES) > n("workload.application_poam_rows") + 1e-9:
+            out.append("application severity rows exceed Application POAM rows")
+    for ratio, op, bl in (("compliance.completion_by_plugin", "compliance.open_plugins", "compliance.baseline_plugins"),
+                          ("compliance.completion_by_control", "compliance.open_controls", "compliance.baseline_controls")):
+        if all(n(k) is not None for k in (ratio, op, bl)):
+            want = 0.0 if n(op) + n(bl) == 0 else round(n(bl) / (n(op) + n(bl)) + 1e-12, 4)
+            if abs(n(ratio) - want) > 1e-4:
+                out.append(f"{ratio} = {n(ratio)}, expected {want} from {op} and {bl}")
+    for tbl, q in SUMMARY_TABLES.items():
+        got = n(f"tracker.{tbl}.rows")
+        if counts is not None and got is not None and isinstance(counts.get(q), int) and abs(got - counts[q]) > 1e-9:
+            out.append(f"tracker.{tbl}.rows = {got} but the gate counted {counts[q]} rows in {q}")
     return out
 
 
@@ -116,12 +254,10 @@ def norm_cell(v):
 
 def norm_value(col, v):
     t = norm_cell(v)
-    # Never truncate date-looking evidence, identifiers or remarks.
     if col in DATE_COLUMNS and len(t) >= 10 and t[4] == "-" and t[7] == "-" and t[:4].isdigit():
         t = t[:10]
     if col in LIST_COLUMNS and t:
-        import re as _re
-        return "; ".join(sorted(x.strip() for x in _re.split(r"[;\n]", t) if x.strip()))
+        return "; ".join(sorted(x.strip() for x in re.split(r"[;\n]", t) if x.strip()))
     return t
 
 
@@ -129,16 +265,15 @@ def exact_value(col, v):
     """A25: preserve textual content and list order; normalize only Excel value types.
 
     Empty cell vs empty string, integral COM doubles, and native/date-string dates
-    are representation differences. Never trim, split, sort or truncate evidence.
-    """
+    are representation differences. Never trim, split, sort or truncate evidence."""
     if v is None:
         return ""
+    if isinstance(v, int) and not isinstance(v, bool) and v in XL_ERROR_CODES:
+        return XL_ERROR_CODES[v]
     if isinstance(v, float) and v.is_integer():
         return str(int(v))
     t = str(v)
     if col in DATE_COLUMNS:
-        # Excel date-only cells may round-trip as a midnight COM datetime.
-        # Reject extra prose/non-midnight time instead of blindly truncating.
         date = re.fullmatch(r"(\d{4}-\d{2}-\d{2})(?:[ T]00:00:00(?:\.0+)?(?:Z|[+-]00:00)?)?", t)
         if date:
             return date.group(1)
@@ -152,20 +287,21 @@ def parity_rows(header, rows, cols, exact=False):
             for r in rows if any(v not in (None, "") for v in r)]
 
 
-def compare_parity(excel_snap, reference_path, exact=False):
-    """Compare all stable reference columns. A25 exact mode also requires POAM row order."""
-    import collections
+def compare_parity(excel_snap, reference_path, exact=False, sheets=None):
+    """Compare all stable reference columns. Exact mode also requires column order and POAM row order."""
     import openpyxl
     out = {}
     wb = openpyxl.load_workbook(reference_path, read_only=True, data_only=True)
     try:
-        for q, sheet in PARITY_SHEETS.items():
-            snap = excel_snap.get(q)
+        for q, sheet in (sheets or PARITY_SHEETS).items():
+            snap = (excel_snap or {}).get(q)
             if not isinstance(snap, dict) or sheet not in wb.sheetnames:
                 out[q] = {"error": "missing in Excel snapshot or Python reference"}
                 continue
             ref = list(wb[sheet].iter_rows(values_only=True))
             ref_hdr = [str(h or "") for h in (ref[0] if ref else [])]
+            while ref_hdr and ref_hdr[-1] == "":
+                ref_hdr.pop()
             excel_hdr = snap["header"]
             if (not ref_hdr or not excel_hdr or "" in ref_hdr or "" in excel_hdr
                     or len(set(ref_hdr)) != len(ref_hdr) or len(set(excel_hdr)) != len(excel_hdr)):
@@ -177,22 +313,84 @@ def compare_parity(excel_snap, reference_path, exact=False):
             if not cols:
                 out[q] = {"error": "no stable columns to compare"}
                 continue
-            python_rows = parity_rows(ref_hdr, ref[1:], cols, exact)
+            ref_rows = [list(r[:len(ref_hdr)]) for r in ref[1:]]
+            python_rows = parity_rows(ref_hdr, ref_rows, cols, exact)
             excel_rows = parity_rows(excel_hdr, snap["rows"], cols, exact)
             a = collections.Counter(python_rows)
             b = collections.Counter(excel_rows)
             only_py, only_pq = list((a - b).elements()), list((b - a).elements())
+            errors = sum(1 for r in excel_rows for x in r if x in XL_ERROR_TEXT)
             out[q] = {"columns": cols, "missing_in_excel": missing_in_excel, "extra_in_excel": extra_in_excel,
                       "python_rows": sum(a.values()), "power_query_rows": sum(b.values()),
-                      "only_python": len(only_py), "only_power_query": len(only_pq),
+                      "only_python": len(only_py), "only_power_query": len(only_pq), "excel_error_cells": errors,
                       "sample_only_python": [dict(zip(cols, r)) for r in only_py[:3]],
                       "sample_only_power_query": [dict(zip(cols, r)) for r in only_pq[:3]],
                       "exact_text": exact, "schema_order_match": ref_hdr == excel_hdr,
-                      # Baseline is a ledger without POAM IDs, so compare its row multiset.
+                      # Baseline and Needs Classification have no POAM ID: compare their row multiset.
                       "poam_order_match": (python_rows == excel_rows) if "POAM ID" in ref_hdr else True}
     finally:
         wb.close()
     return out
+
+
+# ---------------------------------------------------------------- Raw Source reference (Python lane's import)
+def load_generator(root=ROOT):
+    spec = importlib.util.spec_from_file_location("forge_lite_for_gate", Path(root) / "src" / "forge_lite.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _norm_path(p):
+    t = ("" if p is None else str(p)).replace("\\", "/").rstrip("/")
+    return t.casefold()
+
+
+def python_raw_reference(input_dir, generator=None):
+    """Raw Source rows as qry_RawSource emits them, from the Python lane's own reader."""
+    g = generator or load_generator()
+    raw, manifest = g.load_source_rows(Path(input_dir))
+    status = {(_norm_path(m.get("SourcePath")), m.get("SourceFile")): m.get("RowImportStatus") or m.get("ImportStatus")
+              for m in manifest}
+    rows, cols = [], []
+    for r in raw:
+        row = {k: v for k, v in r.items() if k is not None}
+        row.setdefault("ImportStatus", status.get((_norm_path(row.get("SourcePath")), row.get("SourceFile")), "Imported"))
+        rows.append(row)
+        for k in row:
+            if k not in cols:
+                cols.append(k)
+    return {"columns": cols, "rows": rows}
+
+
+def compare_raw_source(snap, reference):
+    """Every Raw Source row and column, exact text, as a row multiset (file order is not a rule).
+    SourcePath is compared without trailing separators and case (path representation only);
+    ImportError message text differs by design and is not compared (ImportStatus is)."""
+    if not isinstance(snap, dict) or not isinstance(reference, dict):
+        return {"error": "Raw Source snapshot or Python reference missing"}
+    hdr = [str(h or "") for h in snap.get("header", [])]
+    if not hdr or len(set(hdr)) != len(hdr):
+        return {"error": "Raw Source header empty or duplicated in Excel"}
+    py_cols = list(reference["columns"])
+    missing = [c for c in py_cols if c not in hdr]
+    extra = [c for c in hdr if c not in py_cols and c not in RAW_DIAGNOSTIC_COLUMNS]
+    cols = [c for c in py_cols if c in hdr and c not in RAW_DIAGNOSTIC_COLUMNS]
+
+    def norm(col, v):
+        return _norm_path(v) if col == "SourcePath" else exact_value(col, v)
+    idx = [hdr.index(c) for c in cols]
+    excel_rows = [tuple(norm(c, r[i]) for c, i in zip(cols, idx)) for r in snap.get("rows", [])
+                  if any(x not in (None, "") for x in r)]
+    python_rows = [tuple(norm(c, r.get(c)) for c in cols) for r in reference["rows"]]
+    a, b = collections.Counter(python_rows), collections.Counter(excel_rows)
+    only_py, only_pq = list((a - b).elements()), list((b - a).elements())
+    return {"columns": len(cols), "missing_in_excel": missing, "extra_in_excel": extra,
+            "python_rows": len(python_rows), "power_query_rows": len(excel_rows),
+            "only_python": len(only_py), "only_power_query": len(only_pq),
+            "sample_only_python": [dict(zip(cols, r)) for r in only_py[:2]],
+            "sample_only_power_query": [dict(zip(cols, r)) for r in only_pq[:2]]}
+
 
 # Python build metric -> query whose loaded table should hold that many rows.
 EXPECTED_FROM_METRICS = {
@@ -207,23 +405,30 @@ EXPECTED_FROM_METRICS = {
 
 
 def compare_manual_state(snap, expected_statuses):
-    """a26c: MatchStatus values (non-blank, in row order) must equal the Python build's expectation."""
+    """MatchStatus values (non-blank, in row order) must equal the Python build's expectation, and
+    no cell may hold an Excel error (COM gives an int error code, LibreOffice/openpyxl the text)."""
     if not isinstance(snap, dict):
-        return {"error": f"Manual State snapshot missing: {snap}"}
+        return {"error": f"Manual State snapshot missing: {snap}", "match": False}
+    if not isinstance(expected_statuses, list):
+        return {"error": "build manifest has no Manual State expectation", "match": False}
     hdr = snap.get("header", [])
     if "MatchStatus" not in hdr:
-        return {"error": "tblManualState has no MatchStatus column"}
+        return {"error": "tblManualState has no MatchStatus column", "match": False}
     i = hdr.index("MatchStatus")
-    actual = [str(r[i]) for r in snap.get("rows", []) if r[i] not in (None, "")]
-    bad = [str(r[i]) for r in snap.get("rows", []) if isinstance(r[i], str) and r[i].startswith("#")]
+    cells = [excel_value(r[i]) for r in snap.get("rows", []) if len(r) > i]
+    actual = [str(c) for c in cells if c not in (None, "")]
+    bad = [str(c) for c in cells if is_excel_error(c)] + [str(s) for s in expected_statuses if is_excel_error(s)]
     return {"match": actual == list(expected_statuses) and not bad, "excel": actual[:20], "python": list(expected_statuses)[:20],
             "excel_count": len(actual), "python_count": len(expected_statuses), "errors": bad[:5]}
 
 
-def find_reference(src: Path, explicit: str):
+def find_reference(src: Path, explicit: str, provenance=None):
     if explicit:
         p = Path(explicit).resolve()
         return str(p) if p.exists() else None
+    recorded = (provenance or {}).get("python_reference")
+    if recorded and Path(recorded).exists():
+        return str(Path(recorded).resolve())
     base = src.stem.split("_STATIC")[0]
     base = base[:-5] if base.endswith("_PROD") else base
     path = src.parent / (base + "_PYTHON_REFERENCE.xlsx")
@@ -243,9 +448,19 @@ def find_expected(src: Path, explicit: str):
     return exp, str(path)
 
 
+def parse_version(version):
+    """(patch number, letters) for 'V25.1 LITE A27C'; None for anything else (never a silent legacy mode)."""
+    match = VERSION_RE.fullmatch(str(version or ""))
+    return (int(match.group(1)), match.group(2)) if match else None
+
+
 def lite_patch_version(gate):
-    match = re.fullmatch(r"V25\.1 LITE A(\d+)[A-Z]*", str(gate.get("version", "")))
-    return int(match.group(1)) if match else None
+    parsed = parse_version(gate.get("version", ""))
+    return parsed[0] if parsed else None
+
+
+def version_file_token(version):
+    return str(version).replace(".", "_").replace(" ", "_")
 
 
 def load_plan(expected_src):
@@ -256,12 +471,145 @@ def load_plan(expected_src):
     metrics = gate.get("metrics", {})
     declared = metrics.get("loaded_query_outputs")
     retired = metrics.get("connection_only_queries")
-    if declared is None and retired is None and (lite_patch_version(gate) or 0) < 24:
-        return ORDER, []
     if (declared != {q: [s, t] for q, s, t in A24_ORDER}
             or retired != {q: [s, t] for q, s, t in CONNECTION_ONLY}):
         raise ValueError("Build output manifest does not match the A24 six-load contract.")
     return A24_ORDER, CONNECTION_ONLY
+
+
+def file_sha256(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return ""
+
+
+def lf_sha256(path):
+    try:
+        data = Path(path).read_bytes()
+    except Exception:
+        return ""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")).hexdigest()
+
+
+def input_manifest_fingerprint(input_dir):
+    """Same definition as the generator's a27c_input_manifest_fingerprint (a test keeps them equal)."""
+    input_dir = Path(input_dir).absolute()
+    files = sorted((p for p in input_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".csv", ".txt"} and not p.name.startswith("~$")),
+                   key=lambda p: p.relative_to(input_dir).as_posix())
+    lines = "".join(f"{p.relative_to(input_dir).as_posix()}\t{p.stat().st_size}\t{file_sha256(p)}\n" for p in files)
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def git_state(repo=ROOT):
+    def git(*a):
+        r = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        return r.returncode, r.stdout.strip()
+    try:
+        code, head = git("rev-parse", "HEAD")
+        if code != 0:
+            return {"head": "", "dirty": True, "error": "not a git checkout"}
+        code, dirty = git("status", "--porcelain", "--untracked-files=no", "--", "src", "tools")
+        return {"head": head, "dirty": bool(dirty) or code != 0}
+    except Exception as exc:
+        return {"head": "", "dirty": True, "error": str(exc)[:200]}
+
+
+def coverage_for(fingerprint, registry=COVERAGE_REGISTRY):
+    """Positive-coverage declaration for a known fixture, or None (unknown data: parity only)."""
+    try:
+        reg = json.loads(Path(registry).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    for fx in reg.get("fixtures", []):
+        if fingerprint and fx.get("input_manifest_fingerprint") == fingerprint:
+            return fx
+    return None
+
+
+def check_identity(workbook, manifest, manifest_path, reference, repo_state=None, generator_path=None, explicit_reference=""):
+    """Before Excel: is this the build, workbook, reference and input folder the candidate claims?
+    Returns (checks, facts). Every check here is mandatory."""
+    checks, facts = [], {}
+
+    def add(name, ok, detail=""):
+        checks.append({"check": name, "pass": bool(ok), "detail": str(detail)[:300], "section": "identity"})
+
+    prov = manifest.get("provenance") if isinstance(manifest, dict) else None
+    add("build manifest found", isinstance(manifest, dict), manifest_path or "no *_GATE_RESULT.json; pass --expected")
+    if not isinstance(prov, dict) or prov.get("schema") != PROVENANCE_SCHEMA:
+        add(f"build manifest carries provenance ({PROVENANCE_SCHEMA})", False, "missing: rebuild with this candidate")
+        return checks, facts
+    add(f"build manifest carries provenance ({PROVENANCE_SCHEMA})", True)
+    facts.update({k: prov.get(k) for k in ("candidate_commit", "generator_sha256", "generator_sha256_lf", "run_id", "build_id",
+                                           "input_manifest_fingerprint", "python_reference_sha256", "prod_workbook_sha256",
+                                           "version", "input_dir")})
+    version = manifest.get("version")
+    parsed = parse_version(version)
+    add("version string parses strictly (V25.1 LITE A<nn><X>)", parsed is not None and parsed[0] >= MIN_LITE_PATCH and version == prov.get("version"),
+        f"{version!r} (provenance {prov.get('version')!r})")
+    wb = Path(workbook)
+    add("workbook file name carries the build's version and run ID",
+        f"_{version_file_token(version)}_" in wb.name and f"_{prov.get('run_id')}_" in wb.name, wb.name)
+    add("build was releasable pending Dev-box gates (no build blockers)",
+        manifest.get("release_status") == "RELEASABLE_PENDING_DEV_BOX_GATES" and not manifest.get("release_blockers")
+        and manifest.get("artifact_mode") == "NATIVE_PQ_XLSM",
+        f"{manifest.get('release_status')} {manifest.get('release_blockers')} {manifest.get('artifact_mode')}")
+    sha = file_sha256(wb)
+    facts["workbook_sha256"] = sha
+    add("workbook under test is the build's _PROD.xlsx (SHA-256)", bool(sha) and sha == prov.get("prod_workbook_sha256"),
+        f"{sha[:16]} vs recorded {str(prov.get('prod_workbook_sha256'))[:16]}")
+    ref_sha = file_sha256(reference) if reference else ""
+    facts["python_reference"], facts["python_reference_sha256_actual"] = reference, ref_sha
+    add("Python reference is the build's own (SHA-256), not stale or unrelated",
+        bool(ref_sha) and ref_sha == prov.get("python_reference_sha256") and ref_sha == prov.get("static_xlsx_sha256"),
+        f"{reference}: {ref_sha[:16]} vs recorded {str(prov.get('python_reference_sha256'))[:16]}")
+    if explicit_reference:
+        add("explicit --python-reference matches the recorded reference", ref_sha == prov.get("python_reference_sha256"), explicit_reference)
+    state = repo_state if repo_state is not None else git_state()
+    facts["gate_checkout"] = state
+    add("build commit recorded and equal to this checkout's HEAD", bool(prov.get("candidate_commit")) and prov.get("candidate_commit") == state.get("head"),
+        f"build {prov.get('candidate_commit')} vs checkout {state.get('head')}")
+    add("build and gate trees were clean (no local edits to src/ or tools/)",
+        prov.get("candidate_tree_dirty") is False and state.get("dirty") is False,
+        f"build dirty {prov.get('candidate_tree_dirty')}, checkout dirty {state.get('dirty')}")
+    gen = Path(generator_path or (ROOT / "src" / "forge_lite.py"))
+    gen_lf = lf_sha256(gen)
+    facts["generator_sha256_lf_here"] = gen_lf
+    add("generator here equals the build's (SHA-256, line endings normalised)", bool(gen_lf) and gen_lf == prov.get("generator_sha256_lf"),
+        f"{gen_lf[:16]} vs {str(prov.get('generator_sha256_lf'))[:16]} (raw build hash {str(prov.get('generator_sha256'))[:16]})")
+    in_dir = prov.get("input_dir")
+    fp = input_manifest_fingerprint(in_dir) if in_dir and Path(in_dir).is_dir() else ""
+    facts["input_manifest_fingerprint_now"] = fp
+    add("input folder unchanged since the build (manifest fingerprint)", bool(fp) and fp == prov.get("input_manifest_fingerprint"),
+        f"{in_dir}: {fp[:16]} vs {str(prov.get('input_manifest_fingerprint'))[:16]}")
+    pend = prov.get("companion_pending")
+    if pend:
+        add("pending Dev companion is the build's (SHA-256)", file_sha256(pend) == prov.get("companion_pending_sha256"), pend)
+    return checks, facts
+
+
+def promote_companion(manifest):
+    """On PASS: replace the Dev companion with the build's pending one (deferred from the build)."""
+    prov = manifest.get("provenance") or {}
+    pend, final = prov.get("companion_pending"), prov.get("companion_final")
+    if (manifest.get("metrics") or {}).get("state_commit") != "PENDING_WORKFLOW_GATE" or not pend:
+        return {"status": "NOTHING_PENDING"}
+    pend, final = Path(pend), Path(final)
+    if file_sha256(pend) != prov.get("companion_pending_sha256"):
+        return {"status": "FAILED", "error": "pending companion missing or changed since the build"}
+    previous = final.with_name(final.stem + ".previous.xlsx")
+    try:
+        if final.exists():
+            os.replace(final, previous)
+        os.replace(pend, final)
+        return {"status": "PROMOTED", "companion": str(final), "previous": str(previous) if previous.exists() else ""}
+    except Exception as exc:
+        return {"status": "FAILED", "error": str(exc)[:300]}
 
 
 def atomic_json(path, obj):
@@ -293,7 +641,7 @@ def child(cfg_path):
     progress = Path(cfg["progress"])
     order = cfg["order"]
     retired = cfg["connection_only"]
-    report = {"tests": {}, "errors": [], "environment": {}, "excel_snapshots": {}}
+    report = {"tests": {}, "errors": [], "environment": {}, "snapshot_files": {}, "recalc_by_phase": {}}
 
     def mark(stage, **kw):
         kw.update(stage=stage, t=time.time())
@@ -328,14 +676,17 @@ def child(cfg_path):
     def table(wb, sheet, tbl):
         return wb.Worksheets(sheet).ListObjects(tbl)
 
-    def nonblank_rows(lo):
+    def body_values(lo):
         body = lo.DataBodyRange
         if body is None:
-            return 0
+            return []
         vals = body.Value
         if not isinstance(vals, tuple):
-            return 1 if vals not in (None, "") else 0
-        return sum(1 for row in vals if any(v not in (None, "") for v in (row if isinstance(row, tuple) else (row,))))
+            return [(vals,)]
+        return [row if isinstance(row, tuple) else (row,) for row in vals]
+
+    def nonblank_rows(lo):
+        return sum(1 for row in body_values(lo) if any(v not in (None, "") for v in row))
 
     def counts(wb):
         out = {}
@@ -375,42 +726,10 @@ def child(cfg_path):
         except Exception as exc:
             report["environment"][f"fast_combine_{when}"] = f"ERROR {exc}"
 
-    def take_snapshot(wb, label):
-        snap = {}
-        for q, sheet in PARITY_SHEETS.items():
-            tbl = next(t for qq, _, t in order if qq == q)
-            try:
-                lo = table(wb, sheet, tbl)
-                hdr = [str(h or "") for h in (lo.HeaderRowRange.Value[0] if lo.HeaderRowRange is not None else [])]
-                body = lo.DataBodyRange
-                vals = [] if body is None else body.Value
-                if vals and not isinstance(vals[0], tuple):
-                    vals = (vals,)
-                snap[q] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
-            except Exception as exc:
-                snap[q] = f"ERROR {exc}"
-        # a26c: the Manual State MatchStatus formula column (Excel-only view; Power Query never reads it).
-        try:
-            lo = table(wb, "Manual State", "tblManualState")
-            hdr = [str(h or "") for h in lo.HeaderRowRange.Value[0]]
-            body = lo.DataBodyRange
-            vals = [] if body is None else body.Value
-            if vals and not isinstance(vals[0], tuple):
-                vals = (vals,)
-            snap["_manual_state"] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
-        except Exception as exc:
-            snap["_manual_state"] = f"ERROR {exc}"
-        report["excel_snapshots"][label] = snap
-        save_report()
-
-
-    def read_summary(wb, label):
-        """Force a full recalculation, then read the live Executive Summary cells."""
-        exp = cfg.get("summary") or {}
-        if not exp:
-            return
-        mark("SUMMARY_RECALC", test=label)
-        out = {"values": {}}
+    def recalc(label):
+        """a27c: Automatic + CalculateFull + wait for xlDone BEFORE any snapshot (MatchStatus too)."""
+        mark("RECALC", test=label)
+        out = {}
         t0 = time.monotonic()
         try:
             try:
@@ -422,9 +741,43 @@ def child(cfg_path):
                 time.sleep(0.5)
             out["calculation_mode"] = int(excel.Calculation)
             out["calculation_state"] = int(excel.CalculationState)
-            out["seconds"] = round(time.monotonic() - t0, 1)
+        except Exception as exc:
+            out["error"] = str(exc)[:300]
+        out["seconds"] = round(time.monotonic() - t0, 1)
+        report["recalc_by_phase"][label] = out
+        return out
+
+    def grab(lo):
+        hdr = [str(h or "") for h in (lo.HeaderRowRange.Value[0] if lo.HeaderRowRange is not None else [])]
+        return {"header": hdr, "rows": [[excel_value(v) if isinstance(v, int) else (v if isinstance(v, (float, str, type(None), bool)) else str(v))
+                                         for v in r] for r in body_values(lo)]}
+
+    def take_snapshot(wb, label):
+        snap = {}
+        wanted = [(q, s, t) for q, s, t in order if q in PARITY_SHEETS or q == RAW_QUERY[0]]
+        for q, sheet, tbl in wanted:
+            try:
+                snap[q] = grab(table(wb, sheet, tbl))
+            except Exception as exc:
+                snap[q] = f"ERROR {exc}"
+        try:  # the Manual State MatchStatus formula column (Excel-only view; Power Query never reads it)
+            snap["_manual_state"] = grab(table(wb, "Manual State", "tblManualState"))
+        except Exception as exc:
+            snap["_manual_state"] = f"ERROR {exc}"
+        snap_path = f"{cfg['copy']}.snapshot_{label}.json"
+        Path(snap_path).write_text(json.dumps(snap, default=str), encoding="utf-8")
+        report["snapshot_files"][label] = snap_path
+        save_report()
+
+    def read_summary(wb, label):
+        exp = cfg.get("summary") or {}
+        out = dict(report["recalc_by_phase"].get(label) or {})
+        out["values"] = {}
+        if not exp:
+            out["error"] = "no summary cells to read"
+        try:
             ws = wb.Worksheets(SUMMARY_SHEET)
-            for key, addr in exp["cells"].items():
+            for key, addr in (exp.get("cells") or {}).items():
                 try:
                     v = ws.Range(addr).Value
                 except Exception as exc:
@@ -434,6 +787,11 @@ def child(cfg_path):
             out["error"] = str(exc)[:300]
         report.setdefault("exec_summary_by_phase", {})[label] = out
         save_report()
+
+    def check_point(wb, label):
+        recalc(label)
+        take_snapshot(wb, label)
+        read_summary(wb, label)
 
     def check_connection_only(wb, when):
         state = {}
@@ -447,6 +805,59 @@ def child(cfg_path):
             except Exception as exc:
                 state[q] = {"error": str(exc)}
         report["environment"]["connection_only_" + when] = state
+
+    def bindings(wb):
+        """a27c: each loaded table's connection, its RefreshWithRefreshAll and the query it is bound to."""
+        out = {}
+        for q, sheet, tbl in order:
+            st = {}
+            try:
+                qt = table(wb, sheet, tbl).QueryTable
+                conn = qt.WorkbookConnection
+                st["connection"] = str(conn.Name)
+                st["refresh_with_refresh_all"] = bool(conn.RefreshWithRefreshAll)
+                try:
+                    cmd = qt.CommandText
+                    st["command_text"] = " ".join(map(str, cmd)) if isinstance(cmd, (tuple, list)) else str(cmd)
+                except Exception as exc:
+                    st["command_text"] = f"ERROR {exc}"[:200]
+                try:
+                    st["refresh_date"] = str(conn.OLEDBConnection.RefreshDate)
+                except Exception as exc:
+                    st["refresh_date"] = ""
+                    st["refresh_date_error"] = str(exc)[:120]
+                st["bound"] = q in st["connection"] or f"[{q}]" in st["command_text"] or q in st["command_text"]
+            except Exception as exc:
+                st["error"] = str(exc)[:200]
+            out[q] = st
+        return out
+
+    def clear_tables(wb, sentinel=False):
+        planted = {}
+        for q, sheet, tbl in order:
+            try:
+                lo = table(wb, sheet, tbl)
+                if lo.DataBodyRange is not None:
+                    lo.DataBodyRange.ClearContents()
+                if sentinel:
+                    cell = lo.Range.Cells(2, 1)  # first body row (the insert row of an empty table)
+                    cell.Value = SENTINEL
+                    planted[q] = str(cell.Value) == SENTINEL
+            except Exception as exc:
+                report["errors"].append(f"clear {q}: {exc}")
+                if sentinel:
+                    planted[q] = False
+        return planted
+
+    def sentinels_left(wb):
+        left = []
+        for q, sheet, tbl in order:
+            try:
+                if any(v == SENTINEL for row in body_values(table(wb, sheet, tbl)) for v in row):
+                    left.append(q)
+            except Exception as exc:
+                left.append(f"{q}: {exc}")
+        return left
 
     wb = None
     try:
@@ -488,18 +899,10 @@ def child(cfg_path):
         save_report()
 
         refresh_in_order(wb, PHASES[0])
-        mark("SNAPSHOT", test="T1")
-        take_snapshot(wb, PHASES[0])
-        read_summary(wb, PHASES[0])
+        check_point(wb, PHASES[0])
 
         mark("CLEAR")
-        for q, sheet, tbl in order:
-            try:
-                lo = table(wb, sheet, tbl)
-                if lo.DataBodyRange is not None:
-                    lo.DataBodyRange.ClearContents()
-            except Exception as exc:
-                report["errors"].append(f"clear {q}: {exc}")
+        clear_tables(wb)
         report["tests"]["T2_counts_after_clear"] = counts(wb)
         mark("SAVE_CLOSE")
         wb.Save()
@@ -508,15 +911,14 @@ def child(cfg_path):
         privacy(wb, "after_reopen")
         check_connection_only(wb, "after_reopen")
         refresh_in_order(wb, PHASES[1])
+        check_point(wb, PHASES[1])
 
-        mark("SNAPSHOT", test="T2")
-        take_snapshot(wb, PHASES[1])
-        read_summary(wb, PHASES[1])
-
-        # Refresh All runs synchronously (BackgroundQuery is off), so this call blocks until every
-        # table is done. A side thread keeps the progress file moving so the watchdog does not
-        # mistake a long Refresh All for a hang; --total-budget still caps it.
+        # T3: clear and plant a sentinel in every loaded table, then Refresh All. A table that Refresh All
+        # skipped keeps its sentinel (and fails its row count), so cached values cannot pass.
         import threading
+        t3 = {"bindings_before": bindings(wb)}
+        mark("T3_CLEAR_AND_SENTINEL")
+        t3["sentinel_planted"] = clear_tables(wb, sentinel=True)
         done = threading.Event()
         t0 = time.monotonic()
         deadline = t0 + cfg["total_budget"]
@@ -528,7 +930,6 @@ def child(cfg_path):
         mark("REFRESH_ALL")
         hb = threading.Thread(target=heartbeat, daemon=True)
         hb.start()
-        t3 = {}
         try:
             wb.RefreshAll()
         except Exception as exc:
@@ -550,12 +951,11 @@ def child(cfg_path):
             mark("REFRESH_ALL_WAIT", query=",".join(busy), seconds=round(time.monotonic() - t0))
             time.sleep(2)
         t3.update({"seconds": round(time.monotonic() - t0, 1), "still_refreshing": busy,
-                   "probe_errors": probe_errors, "counts": counts(wb)})
+                   "probe_errors": probe_errors, "counts": counts(wb), "sentinel_left": sentinels_left(wb),
+                   "bindings_after": bindings(wb)})
         report["tests"]["T3_refresh_all"] = t3
         save_report()
-        mark("SNAPSHOT", test="T3")
-        take_snapshot(wb, PHASES[2])
-        read_summary(wb, PHASES[2])
+        check_point(wb, PHASES[2])
         mark("DONE")
     except Exception as exc:
         report["errors"].append(str(exc))
@@ -575,108 +975,176 @@ def child(cfg_path):
 
 
 # ---------------------------------------------------------------- parent (watchdog + verdict)
-def verdict(rep, expected, table_budget, total_budget, order=ORDER, retired=(), strict_phase=False):
+def verdict(rep, expected, table_budget, total_budget, order=A24_ORDER, retired=CONNECTION_ONLY, strict_phase=True):
+    """Every section in SCHEMA_SECTIONS is mandatory; a section with no evidence FAILS.
+    (strict_phase is kept for callers; the schema is always enforced.)"""
     checks = []
+    section = ["identity"]
 
     def add(name, ok, detail=""):
-        checks.append({"check": name, "pass": bool(ok), "detail": detail})
+        checks.append({"check": name, "pass": bool(ok), "detail": str(detail)[:400], "section": section[0]})
 
-    env = rep.get("environment", {})
+    env = rep.get("environment", {}) or {}
+    tests = rep.get("tests", {}) or {}
     query_names = [q for q, _, _ in order]
-    if strict_phase:
-        add("privacy enforced as built and after reopen", env.get("fast_combine_as_built") is False and env.get("fast_combine_after_reopen") is False)
-        types = env.get("list_object_source_types", {})
-        add("every loaded surface is query-bound", set(types) == set(query_names) and all(v == 3 for v in types.values()), json.dumps(types))
-        if retired:
-            add("every A24 load has Python reference count", all(isinstance((expected or {}).get(q), int) for q in query_names))
-            for when in ("as_built", "after_reopen"):
-                actual = env.get("connection_only_" + when, {})
-                for q, _, _ in retired:
-                    state = actual.get(q, {})
-                    add(f"{q} connection-only {when}", state.get("query_exists") is True and state.get("table_count") == 0 and state.get("independent_refresh") == [], json.dumps(state))
-    add("expected counts come from the Python build", bool(expected), rep.get("expected_source") or "no *_GATE_RESULT.json found; pass --expected")
-    # a26a: the Python build reads the same files with the same per-file rule as qry_RawSource.
-    # A file it could not import, or an input folder with no rows, makes every count comparison
-    # meaningless, so fail on it here instead of passing on silently missing data.
-    safety = rep.get("build_input_safety")
-    if isinstance(safety, dict):
-        errors = safety.get("import_errors") or []
-        add("Python build imported every source file", not errors,
-            "; ".join(f"{e.get('SourceFile')}: {e.get('ImportError')}" for e in errors)[:300])
-        add("Python build read at least one source row", not safety.get("zero_source_rows"),
-            f"input files: {safety.get('input_files')}")
-    add("macros disabled as in prod", env.get("macros", "").startswith("disabled"), env.get("macros", "unknown"))
-    add("privacy levels enforced (FastCombine off)", env.get("fast_combine_under_test") is False, str(env.get("fast_combine_under_test")))
-    expected = expected or {}
-    if expected.get("qry_CompliancePOAM", 0) == 0:
-        add("Python build produced Compliance POAM rows", False, f"{expected.get('qry_CompliancePOAM')}: use scans with compliance findings")
+    expected = expected if isinstance(expected, dict) else None
 
-    for label in ("T1_refresh_in_order", "T2_clear_save_reopen_refresh"):
-        steps = rep["tests"].get(label)
+    # ---- identity (computed before Excel started)
+    ident = rep.get("identity_checks")
+    if isinstance(ident, list) and ident:
+        for c in ident:
+            add(c.get("check", "identity"), c.get("pass") is True, c.get("detail", ""))
+    else:
+        add("identity checks ran (provenance, workbook, reference, commit, inputs)", False, "missing")
+
+    # ---- environment
+    section[0] = "environment"
+    add("privacy enforced as built and after reopen", env.get("fast_combine_as_built") is False and env.get("fast_combine_after_reopen") is False)
+    add("privacy levels enforced (FastCombine off)", env.get("fast_combine_under_test") is False, str(env.get("fast_combine_under_test")))
+    add("macros disabled as in prod", str(env.get("macros", "")).startswith("disabled"), env.get("macros", "unknown"))
+    types = env.get("list_object_source_types", {}) or {}
+    add("every loaded surface is query-bound", set(types) == set(query_names) and all(v == 3 for v in types.values()), json.dumps(types))
+    for when in ("as_built", "after_reopen"):
+        actual = env.get("connection_only_" + when, {}) or {}
+        for q, _, _ in retired:
+            state = actual.get(q, {})
+            add(f"{q} connection-only {when}", state.get("query_exists") is True and state.get("table_count") == 0 and state.get("independent_refresh") == [], json.dumps(state))
+
+    # ---- loaded outputs: Python counts for all six
+    section[0] = "loaded_outputs"
+    add("expected counts come from the Python build", bool(expected), rep.get("expected_source") or "no *_GATE_RESULT.json found; pass --expected")
+    exp = expected or {}
+    add("every loaded output has a Python reference count", all(isinstance(exp.get(q), int) for q in query_names),
+        json.dumps({q: exp.get(q) for q in query_names}))
+
+    # ---- phases
+    section[0] = "phases"
+    phase_counts = {}
+    for label in PHASES[:2]:
+        steps = tests.get(label)
         if not steps:
             add(f"{label} completed", False, "did not run or stalled")
             continue
-        add(f"{label} completed all {len(order)} tables", [step.get("query") for step in steps] == query_names, f"{len(steps)} of {len(order)}")
+        add(f"{label} completed all {len(order)} tables", [s.get("query") for s in steps] == query_names, f"{len(steps)} of {len(order)}")
+        phase_counts[label] = {s.get("query"): s.get("rows") for s in steps}
         for s in steps:
-            add(f"{label} {s['query']} no error", not s["error"], s["error"][:200])
-            add(f"{label} {s['query']} under {table_budget}s", isinstance(s["seconds"], (int, float)) and s["seconds"] <= table_budget, f"{s['seconds']}s")
-            exp = expected.get(s["query"])
-            if isinstance(exp, int):
-                add(f"{label} {s['query']} rows equal Python build", s["rows"] == exp, f"{s['rows']} vs {exp}")
-        comp = next((s for s in steps if s["query"] == "qry_CompliancePOAM"), None)
-        add(f"{label} Compliance POAM non-empty", comp is not None and isinstance(comp["rows"], int) and comp["rows"] > 0, str(comp and comp["rows"]))
-    cleared = rep["tests"].get("T2_counts_after_clear", {})
+            add(f"{label} {s['query']} no error", not s.get("error"), str(s.get("error"))[:200])
+            add(f"{label} {s['query']} under {table_budget}s", isinstance(s.get("seconds"), (int, float)) and s["seconds"] <= table_budget, f"{s.get('seconds')}s")
+            add(f"{label} {s['query']} rows equal Python build", isinstance(exp.get(s["query"]), int) and s.get("rows") == exp.get(s["query"]),
+                f"{s.get('rows')} vs {exp.get(s['query'])}")
+    cleared = tests.get("T2_counts_after_clear", {}) or {}
     add("Clear leaves no data in query tables", set(cleared) == set(query_names) and all(isinstance(v, int) and v == 0 for v in cleared.values()), json.dumps(cleared))
-    t3 = rep["tests"].get("T3_refresh_all", {})
+    t3 = tests.get("T3_refresh_all", {}) or {}
     if "counts" in t3:
-        add("T3 Refresh All raised no error", "error" not in t3, t3.get("error", "")[:200])
+        add("T3 Refresh All raised no error", "error" not in t3, str(t3.get("error", ""))[:200])
         add("T3 nothing still refreshing", not t3.get("still_refreshing"), ",".join(t3.get("still_refreshing", [])))
         add("T3 refresh state readable", not t3.get("probe_errors"), "; ".join(t3.get("probe_errors", []))[:200])
-        add(f"T3 Refresh All under {total_budget}s", t3.get("seconds", 1e9) <= total_budget, f"{t3.get('seconds')}s")
+        add(f"T3 Refresh All under {total_budget}s", isinstance(t3.get("seconds"), (int, float)) and t3["seconds"] <= total_budget, f"{t3.get('seconds')}s")
         add("T3 counts include every loaded table", set(t3["counts"]) == set(query_names), json.dumps(t3["counts"]))
-        for q, n in t3["counts"].items():
-            exp = expected.get(q)
-            if isinstance(exp, int):
-                add(f"T3 {q} rows equal Python build", n == exp, f"{n} vs {exp}")
+        phase_counts[PHASES[2]] = dict(t3["counts"])
+        for q in query_names:
+            if q in t3["counts"]:
+                add(f"T3 {q} rows equal Python build", isinstance(exp.get(q), int) and t3["counts"][q] == exp.get(q), f"{t3['counts'][q]} vs {exp.get(q)}")
     else:
         add("T3 Refresh All completed", False, t3.get("error", "did not run"))
-    exact_text = rep.get("parity_mode") == "exact_stable_cells"
 
-    def check_parity(parity, label):
-        if parity is None:
-            add("Python reference found for row-by-row parity" if not rep.get("python_reference") else f"row-by-row parity ran after {label}", False,
-                "reference missing" if not rep.get("python_reference") else "no Excel snapshot")
-            return
-        add(f"row-by-row parity measured after {label}", set(parity) == set(PARITY_SHEETS), label)
-        for q, r in parity.items():
-            if "error" in r:
-                add(f"parity {q} ({label})", False, r["error"])
+    # ---- T3 freshness
+    section[0] = "t3_freshness"
+    planted = t3.get("sentinel_planted")
+    add("T3 sentinel planted in every loaded table before Refresh All", isinstance(planted, dict) and set(planted) == set(query_names)
+        and all(v is True for v in planted.values()), json.dumps(planted))
+    left = t3.get("sentinel_left")
+    add("T3 Refresh All replaced every loaded table (no sentinel left)", isinstance(left, list) and not left, json.dumps(left))
+    for when in ("bindings_before", "bindings_after"):
+        b = t3.get(when)
+        ok = isinstance(b, dict) and set(b) == set(query_names) and all(
+            isinstance(x, dict) and x.get("refresh_with_refresh_all") is True and x.get("bound") is True for x in b.values())
+        add(f"every loaded connection refreshes with Refresh All and is bound to its query ({when})", ok, json.dumps(b)[:400])
+    before, after = t3.get("bindings_before") or {}, t3.get("bindings_after") or {}
+    for q in query_names:
+        d0, d1 = (before.get(q) or {}).get("refresh_date"), (after.get(q) or {}).get("refresh_date")
+        if d0 and d1:  # informational where Excel exposes it; the sentinel is the proof
+            add(f"T3 {q} connection RefreshDate advanced", d0 != d1, f"{d0} -> {d1}")
+
+    # ---- parity (operator tables + Needs Classification) and Raw Source
+    section[0] = "parity"
+    exact_text = rep.get("parity_mode") == "exact_stable_cells"
+    add("parity runs in exact stable-cell mode", exact_text, rep.get("parity_mode"))
+    for label in PHASES:
+        parity = (rep.get("parity_by_phase") or {}).get(label)
+        if not isinstance(parity, dict):
+            add(f"row-by-row parity ran after {label}", False, "reference missing" if not rep.get("python_reference") else "no Excel snapshot")
+            continue
+        add(f"row-by-row parity measured after {label}", set(parity) == set(PARITY_SHEETS), json.dumps(sorted(parity)))
+        for q in PARITY_SHEETS:
+            r = parity.get(q)
+            if not isinstance(r, dict) or "error" in r:
+                add(f"parity {q} ({label})", False, (r or {}).get("error", "missing") if isinstance(r, dict) else "missing")
                 continue
             add(f"parity {q} has every Python column ({label})", not r.get("missing_in_excel") and not r.get("extra_in_excel"),
                 json.dumps({"missing": r.get("missing_in_excel", []), "extra": r.get("extra_in_excel", [])}))
-            if exact_text:
-                add(f"parity {q} exact stable-cell comparison ({label})", r.get("exact_text") is True)
-                add(f"parity {q} column order matches Python ({label})", r.get("schema_order_match") is True)
-                add(f"parity {q} POAM row order matches Python ({label})", r.get("poam_order_match") is True)
-            add(f"parity {q} rows match Python ({label})", r["only_python"] == 0 and r["only_power_query"] == 0,
-                f"only in Python {r['only_python']}, only in Power Query {r['only_power_query']}; e.g. {json.dumps(r['sample_only_python'][:1] + r['sample_only_power_query'][:1])[:300]}")
-    if strict_phase:
-        for label in PHASES:
-            check_parity(rep.get("parity_by_phase", {}).get(label), label)
+            add(f"parity {q} exact stable-cell comparison ({label})", r.get("exact_text") is True)
+            add(f"parity {q} column order matches Python ({label})", r.get("schema_order_match") is True)
+            add(f"parity {q} POAM row order matches Python ({label})", r.get("poam_order_match") is True)
+            add(f"parity {q} has no Excel error cells ({label})", not r.get("excel_error_cells"), str(r.get("excel_error_cells")))
+            add(f"parity {q} rows match Python ({label})", r.get("only_python") == 0 and r.get("only_power_query") == 0,
+                f"only in Python {r.get('only_python')}, only in Power Query {r.get('only_power_query')}; e.g. "
+                f"{json.dumps((r.get('sample_only_python') or [])[:1] + (r.get('sample_only_power_query') or [])[:1], default=str)[:300]}")
+    section[0] = "raw_source_parity"
+    for label in PHASES:
+        r = (rep.get("raw_parity_by_phase") or {}).get(label)
+        if not isinstance(r, dict) or "error" in r:
+            add(f"Raw Source parity ran after {label}", False, (r or {}).get("error", "missing") if isinstance(r, dict) else "missing")
+            continue
+        add(f"Raw Source has every Python column ({label})", not r.get("missing_in_excel") and not r.get("extra_in_excel"),
+            json.dumps({"missing": r.get("missing_in_excel"), "extra": r.get("extra_in_excel")}))
+        add(f"Raw Source rows match the Python import ({label})", r.get("only_python") == 0 and r.get("only_power_query") == 0
+            and r.get("python_rows") == exp.get("qry_RawSource"),
+            f"Python {r.get('python_rows')}, Power Query {r.get('power_query_rows')}, only in Python {r.get('only_python')}, "
+            f"only in Power Query {r.get('only_power_query')}; e.g. {json.dumps((r.get('sample_only_python') or [])[:1] + (r.get('sample_only_power_query') or [])[:1], default=str)[:300]}")
+
+    # ---- input safety (Python build, same files)
+    section[0] = "input_safety"
+    safety = rep.get("build_input_safety")
+    if isinstance(safety, dict) and all(k in safety for k in INPUT_SAFETY_KEYS):
+        errors = safety.get("import_errors") or []
+        add("Python build imported every source file", not errors,
+            "; ".join(f"{e.get('SourceFile')}: {e.get('ImportError')}" for e in errors)[:300])
+        add("Python build read at least one source row", safety.get("zero_source_rows") is False,
+            f"input files: {safety.get('input_files')}")
     else:
-        check_parity(rep.get("parity"), rep.get("excel_snapshot_after", "?"))
-    for label, r in (rep.get("manual_state_by_phase") or {}).items():
-        add(f"Manual State MatchStatus equals Python ({label})", r.get("match") is True, json.dumps(r)[:300])
-    for k, v in rep["tests"].get("conditional_formatting", {}).items():
+        add("build manifest carries the input-safety section", False, json.dumps(safety)[:200])
+
+    # ---- Manual State
+    section[0] = "manual_state"
+    add("build manifest carries the Manual State expectation", isinstance(rep.get("manual_state_expected"), list),
+        "metrics.manual_state_match.statuses missing")
+    for label in PHASES:
+        r = (rep.get("manual_state_by_phase") or {}).get(label)
+        add(f"Manual State MatchStatus equals Python ({label})", isinstance(r, dict) and r.get("match") is True, json.dumps(r)[:300])
+
+    # ---- conditional formatting
+    section[0] = "conditional_formatting"
+    cf = tests.get("conditional_formatting", {}) or {}
+    cf_expected = rep.get("cf_expected")
+    add("conditional-formatting expectation derived from the Python reference", isinstance(cf_expected, list) and bool(cf_expected), json.dumps(cf_expected))
+    for k in (cf_expected or []):
+        v = cf.get(k)
         add(f"conditional formatting on {k}", isinstance(v, dict) and v.get("count", 0) > 0, json.dumps(v)[:200])
         # a25d: the amber 'unexpected value' fallback rule must exist too; it silently failed A16-A25C.
         add(f"amber unexpected-value rule on {k}",
             isinstance(v, dict) and any("NOT(OR(" in str(f).upper() for f in v.get("formulas", [])), json.dumps(v)[:200])
+
+    # ---- Executive Summary
+    section[0] = "executive_summary"
     summary = rep.get("exec_summary_expected")
-    if strict_phase or summary:
-        add("build manifest carries the live Executive Summary's Python values", bool(summary),
-            "metrics.executive_summary missing from *_GATE_RESULT.json (static summary build?)")
-    if summary:
+    add("build manifest carries the live Executive Summary's Python values", isinstance(summary, dict) and bool(summary.get("values")),
+        "metrics.executive_summary missing from *_GATE_RESULT.json (static summary build?)")
+    if isinstance(summary, dict) and summary.get("values"):
+        missing = [k for k in REQUIRED_SUMMARY_METRICS if k not in summary["values"]]
+        add("Executive Summary has every required metric", not missing, ", ".join(missing)[:300])
+        bad_py = summary_rule_violations(summary["values"])
+        add("Python's Executive Summary values satisfy the business rules", not bad_py, "; ".join(bad_py)[:400])
         for label in PHASES:
             got = (rep.get("exec_summary_by_phase") or {}).get(label)
             if not got:
@@ -684,12 +1152,136 @@ def verdict(rep, expected, table_budget, total_budget, order=ORDER, retired=(), 
                 continue
             add(f"Executive Summary recalculated after {label}", "error" not in got and got.get("calculation_state") == XL_CALC_DONE
                 and got.get("calculation_mode") == XL_CALC_AUTOMATIC, json.dumps({k: got.get(k) for k in ("calculation_mode", "calculation_state", "seconds", "error")}))
-            bad = summary_mismatches(summary["values"], summary["cells"], got.get("values", {}))
+            bad = summary_mismatches(summary["values"], summary.get("cells", {}), got.get("values", {}))
             add(f"Executive Summary live values equal Python ({label})", not bad,
                 f"{len(bad)} of {len(summary['values'])} differ; e.g. {json.dumps(bad[:3], default=str)[:400]}")
-    for e in rep.get("errors", []):
-        add("no script error", False, e[:200])
+            rules = summary_rule_violations(got.get("values", {}), phase_counts.get(label))
+            add(f"Executive Summary satisfies the business rules ({label})", not rules, "; ".join(rules)[:400])
+
+    # ---- positive coverage: only for declared fixtures (M10)
+    section[0] = "coverage"
+    cov = rep.get("coverage")
+    if isinstance(cov, dict):
+        for q, n in sorted((cov.get("min_rows") or {}).items()):
+            add(f"declared coverage: {q} has at least {n} rows ({cov.get('name')})", isinstance(exp.get(q), int) and exp[q] >= n,
+                f"Python {exp.get(q)}")
+        for k, n in sorted((cov.get("min_summary") or {}).items()):
+            v = _num(((summary or {}).get("values") or {}).get(k))
+            add(f"declared coverage: {k} at least {n} ({cov.get('name')})", v is not None and v >= n, str(v))
+
+    section[0] = "errors"
+    for e in rep.get("errors", []) or []:
+        add("no script error", False, str(e)[:200])
+
+    # ---- schema: every mandatory section produced evidence
+    section[0] = "schema"
+    present = {c["section"] for c in checks}
+    for s in SCHEMA_SECTIONS:
+        add(f"schema {GATE_SCHEMA}: section '{s}' present", s in present, "a missing section fails the gate")
     return checks
+
+
+def cf_expectation(reference_path):
+    """{sheet}!{column} pairs that must carry conditional formatting: CF_COLUMNS present in the reference."""
+    import openpyxl
+    out = []
+    wb = openpyxl.load_workbook(reference_path, read_only=True)
+    try:
+        for sheet in OPERATOR_SHEETS:
+            if sheet not in wb.sheetnames:
+                out.append(f"{sheet}!(sheet missing)")
+                continue
+            hdr = [str(h or "") for h in next(wb[sheet].iter_rows(max_row=1, values_only=True), [])]
+            out += [f"{sheet}!{c}" for c in CF_COLUMNS if c in hdr]
+    finally:
+        wb.close()
+    return out
+
+
+def evaluate(rep, manifest, reference, order, snapshots, raw_reference):
+    """Parent-side comparisons from the child's snapshots (pure; used by main and by tests)."""
+    metrics = (manifest or {}).get("metrics", {}) or {}
+    rep["parity_mode"] = "exact_stable_cells"
+    rep["parity_by_phase"], rep["raw_parity_by_phase"], rep["manual_state_by_phase"] = {}, {}, {}
+    statuses = (metrics.get("manual_state_match") or {}).get("statuses")
+    rep["manual_state_expected"] = statuses if isinstance(statuses, list) else None
+    for label, snap in (snapshots or {}).items():
+        if not isinstance(snap, dict):
+            continue
+        if reference:
+            try:
+                rep["parity_by_phase"][label] = compare_parity(snap, reference, exact=True)
+            except Exception as exc:
+                rep["parity_by_phase"][label] = {"all": {"error": f"parity compare failed: {exc}"}}
+        rep["raw_parity_by_phase"][label] = (compare_raw_source(snap.get(RAW_QUERY[0]), raw_reference)
+                                             if isinstance(raw_reference, dict) else {"error": f"Python raw reference unavailable: {raw_reference}"})
+        rep["manual_state_by_phase"][label] = compare_manual_state(snap.get("_manual_state"), statuses)
+    return rep
+
+
+def write_markdown(path, rep, checks, failed, expected, summary_expected, src):
+    env = rep.get("environment", {})
+    ident = rep.get("identity", {}) or {}
+    lines = [f"# FORGE workflow gate: {rep['verdict']}", "", f"Workbook: {src}", f"Gate schema: {GATE_SCHEMA}",
+             f"Checks: {len(checks)}, failed: {len(failed)}", "",
+             "## Provenance", "",
+             f"- candidate commit: {ident.get('candidate_commit')} (gate checkout {(ident.get('gate_checkout') or {}).get('head')}, dirty {(ident.get('gate_checkout') or {}).get('dirty')})",
+             f"- version {ident.get('version')}; run ID {ident.get('run_id')}; build ID {ident.get('build_id')}",
+             f"- generator SHA-256 as built {ident.get('generator_sha256')}; LF-normalised {ident.get('generator_sha256_lf')} (here {ident.get('generator_sha256_lf_here')})",
+             f"- input folder {ident.get('input_dir')}: manifest fingerprint {ident.get('input_manifest_fingerprint')} (now {ident.get('input_manifest_fingerprint_now')})",
+             f"- Python reference {ident.get('python_reference')}: SHA-256 {ident.get('python_reference_sha256_actual')}",
+             f"- workbook SHA-256 {ident.get('workbook_sha256')}; gate script SHA-256 {rep.get('gate_script_sha256')}",
+             f"- coverage declaration: {(rep.get('coverage') or {}).get('name') or 'none (unknown input set: parity only, zero rows allowed)'}",
+             f"- Dev companion: {json.dumps(rep.get('companion_commit'))}", "",
+             "## Environment", "", f"- Excel {env.get('excel_version')}; macros {env.get('macros')}",
+             f"- FastCombine as built {env.get('fast_combine_as_built')}, under test {env.get('fast_combine_under_test')}, after reopen {env.get('fast_combine_after_reopen')}",
+             f"- Table source types: {json.dumps(env.get('list_object_source_types'))}",
+             f"- Expected counts ({rep.get('expected_source')}): {json.dumps(expected)}",
+             "- Also check Excel > Options > Privacy (Trust Center/Query Options) is not set to 'Always ignore Privacy Level settings'.", ""]
+    for label in PHASES[:2]:
+        lines += [f"## {label}", "", "| Query | Rows | Seconds | Error |", "| --- | --- | --- | --- |"]
+        for s in rep.get("tests", {}).get(label, []):
+            lines.append(f"| {s['query']} | {s['rows']} | {s['seconds']} | {str(s['error'])[:120]} |")
+        lines.append("")
+    t3 = rep.get("tests", {}).get("T3_refresh_all", {})
+    lines += ["## T3 Refresh All", "", f"{t3.get('seconds')}s; still refreshing: {t3.get('still_refreshing')}; counts: {json.dumps(t3.get('counts'))}",
+              f"Freshness: sentinel planted {json.dumps(t3.get('sentinel_planted'))}; left after Refresh All {json.dumps(t3.get('sentinel_left'))}", ""]
+    lines += ["## Python vs Power Query parity", "", f"Reference: {rep.get('python_reference')}", f"Mode: {rep.get('parity_mode')}", "",
+              "| Table | Python rows | Power Query rows | Only in Python | Only in Power Query |", "| --- | --- | --- | --- | --- |"]
+    for label in PHASES:
+        for q, r in (rep.get("parity_by_phase", {}).get(label) or {}).items():
+            lines.append(f"| {label}: {q} | {r.get('python_rows')} | {r.get('power_query_rows')} | {r.get('only_python')} | {r.get('only_power_query')} |")
+        r = (rep.get("raw_parity_by_phase") or {}).get(label) or {}
+        lines.append(f"| {label}: qry_RawSource (vs Python import) | {r.get('python_rows')} | {r.get('power_query_rows')} | {r.get('only_python')} | {r.get('only_power_query')} |")
+    lines.append("")
+    ms = rep.get("manual_state_expected")
+    lines += ["## Manual State", "", f"- expected MatchStatus rows: {len(ms) if isinstance(ms, list) else 'MISSING'}"
+              + (" (empty: this run does not exercise Manual State formulas; D7)" if ms == [] else ""), ""]
+    safety = rep.get("build_input_safety") or {}
+    if safety:
+        lines += ["## Input safety (Python build, same files)", "",
+                  f"- import errors: {len(safety.get('import_errors') or [])}; source rows zero: {safety.get('zero_source_rows')}",
+                  f"- re-decoded: {json.dumps(safety.get('redecoded_files'))}",
+                  f"- preamble skipped: {json.dumps(safety.get('preamble_skipped_files'))}; header not recognized: {json.dumps(safety.get('header_not_recognized_files'))}",
+                  f"- rows repeated across files: {safety.get('overlapping_rows')}; stale files: {json.dumps(safety.get('stale_files'))}",
+                  # F2: per-file warnings NOHEADER / NOIDCOLUMN / NOROWS (both lanes) and ZERO_ROUTED (Python only)
+                  f"- import warning files: {safety.get('import_warning_files', 'not reported by this build')}"]
+        for w in (safety.get("import_warnings") or [])[:20]:
+            lines.append(f"  - {w.get('SourceFile')}: {w.get('Warnings')} (ImportStatus {w.get('ImportStatus')}, rows {w.get('Rows')})")
+        lines.append("")
+    lines += ["## Executive Summary (live formulas vs Python, and business rules)", ""]
+    for label in PHASES:
+        got = (rep.get("exec_summary_by_phase") or {}).get(label) or {}
+        bad = summary_mismatches(summary_expected["values"], summary_expected["cells"], got.get("values", {})) if summary_expected else None
+        lines.append(f"- {label}: " + ("no Python reference" if bad is None else f"{len(summary_expected['values']) - len(bad)} of {len(summary_expected['values'])} equal, "
+                                         f"recalc {got.get('seconds')}s, mode {got.get('calculation_mode')}, state {got.get('calculation_state')}"))
+        for b in (bad or [])[:10]:
+            lines.append(f"  - {b['metric']} ({b['cell']}): Python {b['python']}, Excel {b['excel']}")
+    lines.append("")
+    lines += ["## Failed checks", ""] + [f"- [{c.get('section')}] {c['check']}: {c['detail']}" for c in failed] + [""]
+    lines += [f"- note: {n}" for n in rep.get("notes", [])]
+    Path(path).write_text("\n".join(lines), encoding="utf-8")
+    return lines
 
 
 def main():
@@ -699,7 +1291,7 @@ def main():
     ap = argparse.ArgumentParser(description="FORGE Dev-box operator workflow gate")
     ap.add_argument("--workbook", required=True)
     ap.add_argument("--expected", default="", help="the build's *_GATE_RESULT.json (found next to the workbook if omitted)")
-    ap.add_argument("--python-reference", default="", help="the build's *_PYTHON_REFERENCE.xlsx (found next to the workbook if omitted)")
+    ap.add_argument("--python-reference", default="", help="the build's *_PYTHON_REFERENCE.xlsx (recorded in the build manifest if omitted)")
     ap.add_argument("--table-budget", type=int, default=180, help="max seconds per table refresh")
     ap.add_argument("--total-budget", type=int, default=1800, help="max seconds for Refresh All")
     ap.add_argument("--inactivity", type=int, default=600, help="kill Excel after this many seconds with no progress")
@@ -710,136 +1302,109 @@ def main():
     src = Path(a.workbook).resolve()
     copy = src.with_name(src.stem + "_WORKFLOW_TEST" + src.suffix)
     expected, expected_src = find_expected(src, a.expected)
-    order, retired = load_plan(expected_src)
-    expected_gate = json.loads(Path(expected_src).read_text(encoding="utf-8"))
-    exact_text = (lite_patch_version(expected_gate) or 0) >= 25
-    # Protect against accidentally pairing an A25 filename with an older gate.
-    workbook_version = re.search(r"_LITE_A(\d+)([A-Z]*)_", src.stem)
-    if workbook_version and int(workbook_version.group(1)) >= 25 and expected_gate.get("version") != "V25.1 LITE A" + workbook_version.group(1) + workbook_version.group(2):
-        raise ValueError("A25 or later workbook requires its matching build manifest and exact parity mode.")
-    shutil.copy2(src, copy)
-    if expected is not None:
-        expected = {q: n for q, n in expected.items() if q in {item[0] for item in order}}
+    manifest = json.loads(Path(expected_src).read_text(encoding="utf-8")) if expected_src else None
+    prov = (manifest or {}).get("provenance") or {}
+    ref = find_reference(src, a.python_reference, prov)
+    identity_checks, identity = check_identity(src, manifest, expected_src, ref, explicit_reference=a.python_reference)
+    try:
+        order, retired = load_plan(expected_src)
+    except Exception as exc:
+        order, retired = A24_ORDER, CONNECTION_ONLY
+        identity_checks.append({"check": "build manifest declares the six-load contract", "pass": False, "detail": str(exc), "section": "identity"})
     summary_expected = load_summary_expectations(expected_src)
-    cfg = {"summary": summary_expected, "order": order, "connection_only": retired, "copy": str(copy), "progress": str(copy) + ".progress.json", "result": str(copy) + ".workflow_raw.json",
-           "pidfile": str(copy) + ".excel_pid", "table_budget": a.table_budget, "total_budget": a.total_budget,
-           "macros_on": a.macros_on, "fast_combine": a.fast_combine}
-    cfg_path = str(copy) + ".cfg.json"
-    Path(cfg_path).write_text(json.dumps(cfg), encoding="utf-8")
-    for f in (cfg["progress"], cfg["result"], cfg["pidfile"]):
-        Path(f).unlink(missing_ok=True)
-    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--_child", cfg_path])
-    last, last_stage, last_t, stalled = "", "", time.monotonic(), ""
-    refresh_started = None
-    stopped_reason = ""
-    while proc.poll() is None:
-        try:
-            cur = Path(cfg["progress"]).read_text(encoding="utf-8")
-            if cur != last:
-                p = json.loads(cur)
-                last, last_t = cur, time.monotonic()
-                last_stage = p.get("stage", "")
-                if last_stage.startswith("REFRESH_ALL"):
-                    if refresh_started is None:
-                        refresh_started = last_t - max(0, p.get("seconds", 0))
-                else:
-                    refresh_started = None
-                print("FORGE workflow:", last_stage, p.get("test", ""), p.get("query", ""), flush=True)
-        except Exception:
-            pass
-        stopped_reason = timeout_reason(time.monotonic(), last_t, refresh_started, a.inactivity, a.total_budget)
-        if stopped_reason:
-            stalled = last
-            proc.kill()
-            proc.wait(timeout=10)
+    rep = {"tests": {}, "errors": [], "environment": {}}
+    out_base = copy  # reports sit next to the copy (written even when identity stops the run)
+    if all(c["pass"] for c in identity_checks):
+        shutil.copy2(src, copy)
+        if expected is not None:
+            expected = {q: n for q, n in expected.items() if q in {item[0] for item in order}}
+        cfg = {"summary": summary_expected, "order": order, "connection_only": retired, "copy": str(copy), "progress": str(copy) + ".progress.json",
+               "result": str(copy) + ".workflow_raw.json", "pidfile": str(copy) + ".excel_pid", "table_budget": a.table_budget,
+               "total_budget": a.total_budget, "macros_on": a.macros_on, "fast_combine": a.fast_combine}
+        cfg_path = str(copy) + ".cfg.json"
+        Path(cfg_path).write_text(json.dumps(cfg), encoding="utf-8")
+        for f in (cfg["progress"], cfg["result"], cfg["pidfile"]):
+            Path(f).unlink(missing_ok=True)
+        proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--_child", cfg_path])
+        last, last_stage, last_t, stalled = "", "", time.monotonic(), ""
+        refresh_started = None
+        stopped_reason = ""
+        while proc.poll() is None:
             try:
-                pid = int(Path(cfg["pidfile"]).read_text(encoding="utf-8").strip())
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+                cur = Path(cfg["progress"]).read_text(encoding="utf-8")
+                if cur != last:
+                    p = json.loads(cur)
+                    last, last_t = cur, time.monotonic()
+                    last_stage = p.get("stage", "")
+                    if last_stage.startswith("REFRESH_ALL"):
+                        if refresh_started is None:
+                            refresh_started = last_t - max(0, p.get("seconds", 0))
+                    else:
+                        refresh_started = None
+                    print("FORGE workflow:", last_stage, p.get("test", ""), p.get("query", ""), flush=True)
             except Exception:
                 pass
-            break
-        time.sleep(1)
-    rep = json.loads(Path(cfg["result"]).read_text(encoding="utf-8")) if Path(cfg["result"]).exists() else {"tests": {}, "errors": [], "environment": {}}
+            stopped_reason = timeout_reason(time.monotonic(), last_t, refresh_started, a.inactivity, a.total_budget)
+            if stopped_reason:
+                stalled = last
+                proc.kill()
+                proc.wait(timeout=10)
+                try:
+                    pid = int(Path(cfg["pidfile"]).read_text(encoding="utf-8").strip())
+                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+                except Exception:
+                    pass
+                break
+            time.sleep(1)
+        if Path(cfg["result"]).exists():
+            rep = json.loads(Path(cfg["result"]).read_text(encoding="utf-8"))
+        if stalled:
+            if last_stage in ("QUIT", "DONE"):
+                rep.setdefault("notes", []).append("Excel hung while quitting after the tests finished; the tests themselves completed.")
+            else:
+                rep["errors"].append(f"{stopped_reason} at {stalled}")
+        elif proc.returncode not in (0, None):
+            rep["errors"].append(f"Excel child exited with code {proc.returncode}")
+        snapshots = {}
+        for label, f in (rep.pop("snapshot_files", None) or {}).items():
+            try:
+                snapshots[label] = json.loads(Path(f).read_text(encoding="utf-8"))
+                Path(f).unlink(missing_ok=True)
+            except Exception as exc:
+                rep["errors"].append(f"snapshot {label} unreadable: {exc}")
+        try:
+            raw_reference = python_raw_reference(prov.get("input_dir"))
+        except Exception as exc:
+            raw_reference = f"{type(exc).__name__}: {exc}"[:300]
+        evaluate(rep, manifest, ref, order, snapshots, raw_reference)
+        try:
+            rep["cf_expected"] = cf_expectation(ref)
+        except Exception as exc:
+            rep["errors"].append(f"conditional-formatting expectation unreadable: {exc}")
+    else:
+        rep.setdefault("notes", []).append("Identity checks failed: Excel was not started.")
+    rep["identity_checks"], rep["identity"] = identity_checks, identity
     rep["expected_source"] = expected_src
-    rep["build_input_safety"] = (expected_gate.get("metrics") or {}).get("input_safety")
+    rep["build_input_safety"] = ((manifest or {}).get("metrics") or {}).get("input_safety")
     rep["exec_summary_expected"] = summary_expected
     rep["expected_counts"] = expected
-    ref = find_reference(src, a.python_reference)
     rep["python_reference"] = ref
-    rep["parity_by_phase"] = {}
-    rep["parity_mode"] = "exact_stable_cells" if exact_text else "legacy_normalized_cells"
-    if ref:
-        for label, snapshot in rep.get("excel_snapshots", {}).items():
-            try:
-                rep["parity_by_phase"][label] = compare_parity(snapshot, ref, exact=exact_text)
-            except Exception as exc:
-                rep["parity_by_phase"][label] = {"all": {"error": f"parity compare failed: {exc}"}}
-    manual_expected = ((expected_gate.get("metrics") or {}).get("manual_state_match") or {}).get("statuses")
-    if manual_expected is not None:
-        rep["manual_state_by_phase"] = {label: compare_manual_state(snapshot.get("_manual_state"), manual_expected)
-                                        for label, snapshot in rep.get("excel_snapshots", {}).items()}
-    rep.pop("excel_snapshots", None)
-    # Compatibility summary; phase-specific results remain authoritative.
-    for label in reversed(PHASES):
-        if label in rep["parity_by_phase"]:
-            rep["parity"] = rep["parity_by_phase"][label]
-            rep["excel_snapshot_after"] = label
-            break
-    if stalled:
-        if last_stage in ("QUIT", "DONE"):
-            rep.setdefault("notes", []).append("Excel hung while quitting after the tests finished; the tests themselves completed.")
-        else:
-            rep["errors"].append(f"{stopped_reason} at {stalled}")
-    elif proc.returncode not in (0, None):
-        rep["errors"].append(f"Excel child exited with code {proc.returncode}")
+    rep["coverage"] = coverage_for(prov.get("input_manifest_fingerprint"))
+    rep["gate_schema"], rep["gate_script_sha256"] = GATE_SCHEMA, file_sha256(__file__)
     checks = verdict(rep, expected, a.table_budget, a.total_budget, order, retired, strict_phase=True)
     failed = [c for c in checks if not c["pass"]]
-    rep["checks"] = checks
     rep["verdict"] = "PASS" if checks and not failed else "FAIL"
+    rep["companion_commit"] = promote_companion(manifest) if rep["verdict"] == "PASS" else {"status": "NOT_PROMOTED (gate did not pass)"}
+    if rep["companion_commit"].get("status") == "FAILED":
+        checks.append({"check": "Dev companion promoted after PASS", "pass": False, "detail": rep["companion_commit"].get("error", ""), "section": "companion"})
+        failed = [c for c in checks if not c["pass"]]
+        rep["verdict"] = "FAIL"
+    rep["checks"] = checks
     rep["workbook"] = str(src)
-    Path(str(copy) + ".workflow_gate.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
-    env = rep.get("environment", {})
-    lines = [f"# FORGE workflow gate: {rep['verdict']}", "", f"Workbook: {src}", f"Checks: {len(checks)}, failed: {len(failed)}", "",
-             "## Environment", "", f"- Excel {env.get('excel_version')}; macros {env.get('macros')}",
-             f"- FastCombine as built {env.get('fast_combine_as_built')}, under test {env.get('fast_combine_under_test')}, after reopen {env.get('fast_combine_after_reopen')}",
-             f"- Table source types: {json.dumps(env.get('list_object_source_types'))}",
-             f"- Expected counts ({expected_src}): {json.dumps(expected)}",
-             "- Also check Excel > Options > Privacy (Trust Center/Query Options) is not set to 'Always ignore Privacy Level settings'.", ""]
-    for label in ("T1_refresh_in_order", "T2_clear_save_reopen_refresh"):
-        lines += [f"## {label}", "", "| Query | Rows | Seconds | Error |", "| --- | --- | --- | --- |"]
-        for s in rep["tests"].get(label, []):
-            lines.append(f"| {s['query']} | {s['rows']} | {s['seconds']} | {s['error'][:120]} |")
-        lines.append("")
-    t3 = rep["tests"].get("T3_refresh_all", {})
-    lines += ["## T3 Refresh All", "", f"{t3.get('seconds')}s; still refreshing: {t3.get('still_refreshing')}; counts: {json.dumps(t3.get('counts'))}", ""]
-    lines += ["## Python vs Power Query parity", "", f"Reference: {rep.get('python_reference')}", f"Mode: {rep.get('parity_mode')}", "",
-              "| Table | Python rows | Power Query rows | Only in Python | Only in Power Query |", "| --- | --- | --- | --- | --- |"]
-    for label in PHASES:
-        for q, r in rep["parity_by_phase"].get(label, {}).items():
-            lines.append(f"| {label}: {q} | {r.get('python_rows')} | {r.get('power_query_rows')} | {r.get('only_python')} | {r.get('only_power_query')} |")
-    lines.append("")
-    safety = rep.get("build_input_safety") or {}
-    if safety:
-        lines += ["## Input safety (Python build, same files)", "",
-                  f"- import errors: {len(safety.get('import_errors') or [])}; source rows zero: {safety.get('zero_source_rows')}",
-                  f"- re-decoded: {json.dumps(safety.get('redecoded_files'))}",
-                  f"- preamble skipped: {json.dumps(safety.get('preamble_skipped_files'))}; header not recognized: {json.dumps(safety.get('header_not_recognized_files'))}",
-                  f"- rows repeated across files: {safety.get('overlapping_rows')}; stale files: {json.dumps(safety.get('stale_files'))}",
-                  f"- cells repaired by the writer: controls {safety.get('cells_control_characters_replaced')}, capped {safety.get('cells_capped_at_excel_limit')}, '=' text {safety.get('cells_formula_text_written_as_text')}", ""]
-    lines += ["## Executive Summary (live formulas vs Python)", ""]
-    for label in PHASES:
-        got = (rep.get("exec_summary_by_phase") or {}).get(label) or {}
-        bad = summary_mismatches(summary_expected["values"], summary_expected["cells"], got.get("values", {})) if summary_expected else None
-        lines.append(f"- {label}: " + ("no Python reference" if bad is None else f"{len(summary_expected['values']) - len(bad)} of {len(summary_expected['values'])} equal, "
-                                         f"recalc {got.get('seconds')}s, mode {got.get('calculation_mode')}, state {got.get('calculation_state')}"))
-        for b in (bad or [])[:10]:
-            lines.append(f"  - {b['metric']} ({b['cell']}): Python {b['python']}, Excel {b['excel']}")
-    lines.append("")
-    lines += ["## Failed checks", ""] + [f"- {c['check']}: {c['detail']}" for c in failed] + [""]
-    lines += [f"- note: {n}" for n in rep.get("notes", [])]
-    Path(str(copy) + ".workflow_gate.md").write_text("\n".join(lines), encoding="utf-8")
-    print("\n".join(lines[:4]))
-    print("Report:", str(copy) + ".workflow_gate.md")
+    Path(str(out_base) + ".workflow_gate.json").write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
+    lines = write_markdown(str(out_base) + ".workflow_gate.md", rep, checks, failed, expected, summary_expected, src)
+    print("\n".join(lines[:5]))
+    print("Report:", str(out_base) + ".workflow_gate.md")
     sys.exit(0 if rep["verdict"] == "PASS" else 1)
 
 

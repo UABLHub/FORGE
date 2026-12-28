@@ -13,10 +13,11 @@ Steps (each must pass before the next):
   0 preflight   Python venv and packages, git, no stray Excel, repo clean on the Track A branch
   1 update      git pull --ff-only (skip with -SkipPull), print the version
   2 tests       pytest (never starts Excel)
-  3 test data   verify and unzip testdata\FORGE_PROD_MIRROR_Run01.zip unless -InputDir is given
-  4 build       native Excel build (about 20-25 minutes)
-  5 gate        Excel workflow check on the _PROD.xlsx (about 60-70 minutes: T1, T2 and T3 each
-                refresh everything once at ~19 minutes)
+  3 test data   verify testdata\SHA256SUMS, then unzip testdata\FORGE_PROD_MIRROR_Run01.zip unless -InputDir is given
+  4 build       native Excel build (about 5-10 minutes; A25C refreshed everything in ~2 minutes)
+  5 gate        Excel workflow check on the _PROD.xlsx (about 10-15 minutes: identity checks first, then
+                T1, T2 and T3 each refresh everything once at ~2-3 minutes, plus recalculation and
+                row-by-row parity). On PASS the gate, not the build, replaces the Dev companion.
   6 package     one results zip to upload
 
 Every step logs to <OutDir>. Whatever step stops the run, <OutDir>\FORGE_RESULTS.zip is written:
@@ -267,6 +268,17 @@ if ([string]::IsNullOrWhiteSpace($InputDir)) {
     if (-not (Test-Path -LiteralPath $zip)) { Stop-Run "Test-data zip missing: $zip" }
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
     if ($hash -ne $ExpectedZipHash) { Stop-Run "Test-data zip checksum mismatch: $hash" }
+    # a27c: every test-data file listed in testdata\SHA256SUMS must match (fixtures reach the box byte for byte).
+    $sumsFile = Join-Path $Repo "testdata\SHA256SUMS"
+    if (-not (Test-Path -LiteralPath $sumsFile)) { Stop-Run "testdata\SHA256SUMS missing" }
+    $badSums = @()
+    foreach ($line in (Get-Content -LiteralPath $sumsFile)) {
+        if ($line -notmatch '^([0-9a-f]{64})  (.+)$') { continue }
+        $f = Join-Path $Repo $Matches[2]  # Windows accepts '/' separators
+        if (-not (Test-Path -LiteralPath $f)) { $badSums += "$($Matches[2]) (missing)"; continue }
+        if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() -ne $Matches[1]) { $badSums += $Matches[2] }
+    }
+    if ($badSums.Count -gt 0) { Stop-Run ("Test-data checksum mismatch: " + ($badSums -join ", ")) }
     $InputDir = Join-Path $TestDataRoot "Run01_PROD_MIRROR"
     # Start from the zip alone: files left from an earlier unzip would be read as extra scans.
     if (Test-Path -LiteralPath $InputDir) { Remove-Item -LiteralPath $InputDir -Recurse -Force }
@@ -278,7 +290,7 @@ Write-Host "Input: $InputDir ($($csv.Count) files)"
 if ($csv.Count -eq 0) { Stop-Run "No CSV/TXT files in $InputDir" }
 
 # ---- 4 build
-Write-Step "4 native build (about 20-25 minutes; Excel runs hidden)"
+Write-Step "4 native build (about 5-10 minutes; Excel runs hidden)"
 $buildLog = Join-Path $OutDir "build_console.txt"
 $code = Invoke-Native $Py @((Join-Path $Repo "src\forge_lite.py"), "--input-dir", $InputDir, "--out-dir", $OutDir, "--run-id", "R01", "--environment", "DEV", "--com-timeout", "$ComTimeout") $buildLog
 $gateFile = (Get-ChildItem -LiteralPath $OutDir -Filter "*_R01_GATE_RESULT.json" | Select-Object -First 1)
@@ -289,6 +301,9 @@ if ($code -ne 0 -or -not $gateFile -or -not $prodFile) {
 try {
     $build = Get-Content -LiteralPath $gateFile.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     Write-Host ($build | Format-List version, artifact_mode, power_query_live, release_status | Out-String).TrimEnd()
+    # a27c: provenance the gate verifies (commit, generator hashes as checked out and LF-normalised, inputs)
+    if ($build.provenance) { Write-Host ($build.provenance | Format-List candidate_commit, candidate_tree_dirty, generator_sha256, generator_sha256_lf, run_id, build_id, input_manifest_fingerprint, python_reference_sha256, prod_workbook_sha256 | Out-String).TrimEnd() }
+    else { Write-Host "Build manifest has no provenance: the gate will reject it." -ForegroundColor Yellow }
     if ($build.release_blockers) { Write-Host ("Release blockers: " + ($build.release_blockers -join ", ")) -ForegroundColor Yellow }
     Write-Host ($build.metrics | Format-List source_rows, vulnerability_poam, compliance_poam, compliance_baseline_seed_merge_estimate | Out-String).TrimEnd()
     Write-Host ($build.excel_com_full_mode.release_package | Format-List | Out-String).TrimEnd()
@@ -301,7 +316,7 @@ try {
 # ---- 5 gate
 $gateCode = 0
 if (-not $SkipGate) {
-    Write-Step "5 Excel workflow check (about 60-70 minutes: three full refreshes at ~19 minutes each)"
+    Write-Step "5 Excel workflow check (about 10-15 minutes: three full refreshes at ~2-3 minutes each)"
     $gateCode = Invoke-Native $Py @((Join-Path $Repo "tools\dev_workflow_gate.py"), "--workbook", $prodFile.FullName, "--expected", $gateFile.FullName, "--total-budget", "$GateTotalBudget") (Join-Path $OutDir "gate_console.txt")
 }
 

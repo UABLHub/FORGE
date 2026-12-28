@@ -46,24 +46,37 @@ def m_constants(raw):
 
 
 def m_decode(raw, data):
-    """Port of A26aDecode (qry_RawSource), in M semantics."""
+    """Port of A26aDecode (qry_RawSource), in M semantics. a27b: UTF-16 byte-pattern probe (a stray NUL is not UTF-16),
+    Windows-1252 only when the UTF-8 decode replaced more U+FFFD than the file holds literal EF BF BD triples, the
+    header is the line with the most header names (first on a tie), NOIDCOLUMN."""
     ctrl, probe, scan_chars, scan_lines = m_constants(raw)
+    for frag in ("pairs = List.Min({32, Number.IntegerDivide(n, 2)})", "loZero * 4 >= pairs * 3", "not nulLE and hiZero * 4 >= pairs * 3",
+                 "bad = replaced > literal", '"#(00EF)#(00BF)#(00BD)"', "idx = if found then List.PositionOf(hits, best) else 0",
+                 'if found and idCols = 0 then "NOIDCOLUMN" else ""'):
+        assert frag in raw, frag
+    id_cells = re.findall(r'"([^"]*)"', re.search(r"A27bIdCells = \{([^}]*)\}", raw).group(1))
     ctrl_set = {chr(c) for c in ctrl}
     n = len(data)
-    h = list(data[:min(3, n)])
+    h = list(data[:min(64, n)])
     bom8 = n >= 3 and h[0] == 239 and h[1] == 187 and h[2] == 191
     le = n >= 2 and h[0] == 255 and h[1] == 254
     be = n >= 2 and h[0] == 254 and h[1] == 255
-    nul_le = (not le) and (not be) and n >= 2 and h[0] != 0 and h[1] == 0
-    nul_be = (not le) and (not be) and n >= 2 and h[0] == 0 and h[1] != 0
+    pairs = min(32, n // 2)
+    no_bom = not (bom8 or le or be)
+    lo = sum(1 for i in range(pairs) if h[2 * i] != 0 and h[2 * i + 1] == 0) if no_bom else 0
+    hi = sum(1 for i in range(pairs) if h[2 * i] == 0 and h[2 * i + 1] != 0) if no_bom else 0
+    nul_le = no_bom and pairs > 0 and lo * 4 >= pairs * 3
+    nul_be = no_bom and pairs > 0 and not nul_le and hi * 4 >= pairs * 3
     enc = 1200 if (le or nul_le) else 1201 if (be or nul_be) else 65001
     skip = 3 if bom8 else 2 if (le or be) else 0
     body = data[skip:]
     t8 = u(body.decode({1200: "utf-16-le", 1201: "utf-16-be", 65001: "utf-8"}[enc], errors="replace"))
-    bad = enc == 65001 and "\ufffd" in t8
+    replaced = t8.count("\ufffd") if enc == 65001 else 0
+    literal = u(body.decode("cp1252", errors="a26a_c1_passthrough")).count("\u00ef\u00bf\u00bd") if replaced else 0
+    bad = replaced > literal
     t = u(body.decode("cp1252", errors="a26a_c1_passthrough")) if bad else t8
-    parts = re.split("[" + re.escape("".join(sorted(ctrl_set))) + "]", t)  # Text.SplitAny
-    clean = t if len(parts) == 1 else " ".join(parts)
+    has_ctrl = any(c in ctrl_set for c in t)                                    # Text.PositionOfAny >= 0
+    clean = " ".join(re.split("[" + re.escape("".join(sorted(ctrl_set))) + "]", t)) if has_ctrl else t
 
     def cell(c):
         c1 = c.strip(" \t\r")                       # Text.Trim(c, {" ", tab, cr})
@@ -75,13 +88,15 @@ def m_decode(raw, data):
         return len([x for x in dict.fromkeys(cell(c) for c in line.split(",")) if x in probe])
 
     lines = clean[:scan_chars].split("\n")[:scan_lines]
-    first = hits(lines[0]) if lines else 0
-    later = [] if first >= 2 else [i for i in range(1, len(lines)) if hits(lines[i]) >= 2]
-    idx = 0 if (first >= 2 or not later) else later[0]
-    found = first >= 2 or idx > 0
+    hit = [hits(x) for x in lines]
+    best = max(hit) if hit else 0
+    found = best >= 2
+    idx = hit.index(best) if found else 0
+    id_cols = len([x for x in dict.fromkeys(cell(c) for c in lines[idx].split(",")) if x in id_cells]) if found else 0
     offset = 0 if idx == 0 else sum(len(x) + 1 for x in lines[:idx])
     tokens = [x for x in ("CP1252" if bad else "UTF16LE" if enc == 1200 else "UTF16BE" if enc == 1201 else "",
-                          f"HEADERLINE{idx + 1}" if idx > 0 else "", "" if found else "NOHEADER") if x]
+                          f"HEADERLINE{idx + 1}" if idx > 0 else "", "" if found else "NOHEADER",
+                          "NOIDCOLUMN" if found and id_cols == 0 else "") if x]
     status = "Imported" if not tokens else "Imported_" + "_".join(tokens)
     return (clean if idx == 0 else clean[offset:]), status
 
@@ -104,13 +119,13 @@ def m_join_capped(values):
 
 
 def m_cap_text(t):
-    """Port of fxCapText, on M text."""
+    """Port of fxCapText, on M text (a27b: the guard reads the UTF-16 bytes of units k0-1, k0: a valid pair only)."""
     n = len(t)
     if n <= 32767:
         return t
     k0 = 32767 - (24 + len(str(n)))
-    c = ord(t[k0 - 1])
-    k = k0 - 1 if 55296 <= c <= 56319 else k0
+    pair = 0xD800 <= ord(t[k0 - 1]) <= 0xDBFF and 0xDC00 <= ord(t[k0]) <= 0xDFFF
+    k = k0 - 1 if pair else k0
     return t[:k] + " ... (+" + str(n - k) + " more characters)"
 
 

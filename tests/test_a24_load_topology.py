@@ -70,23 +70,9 @@ def test_watchdog_hard_deadline_survives_heartbeat():
 
 
 def strict_report():
+    # a27c (RC2): the complete schema report (every section present) is the strict baseline.
     exp = {q: EXP.get(q, 0) for q, _, _ in gate.A24_ORDER}
-    rep = good_report()
-    rep['environment'].update(fast_combine_as_built=False, fast_combine_after_reopen=False,
-                              list_object_source_types={q: 3 for q in exp})
-    for when in ('as_built', 'after_reopen'):
-        rep['environment']['connection_only_' + when] = {q: {'query_exists': True, 'table_count': 0, 'independent_refresh': []} for q, _, _ in gate.CONNECTION_ONLY}
-    for label in gate.PHASES[:2]:
-        rep['tests'][label] = [s for s in rep['tests'][label] if s['query'] in exp]
-    rep['tests']['T2_counts_after_clear'] = {q: 0 for q in exp}
-    rep['tests'][gate.PHASES[2]]['counts'] = exp.copy()
-    rep['parity_by_phase'] = {phase: copy.deepcopy(rep['parity']) for phase in gate.PHASES}
-    # a26d: a strict run also proves the live Executive Summary equals Python after every phase.
-    rep['exec_summary_expected'] = {'values': {'workload.source_rows': 100, 'tracker.overall': 'PASS'},
-                                    'cells': {'workload.source_rows': 'A12', 'tracker.overall': 'H45'}}
-    rep['exec_summary_by_phase'] = {phase: {'calculation_mode': -4105, 'calculation_state': 0, 'seconds': 0.2,
-                                            'values': {'workload.source_rows': 100.0, 'tracker.overall': 'PASS'}} for phase in gate.PHASES}
-    return rep, exp
+    return good_report(), exp
 
 
 def test_strict_gate_requires_every_phase_and_loaded_table():

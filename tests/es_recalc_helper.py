@@ -18,7 +18,9 @@ def soffice():
 
 
 def fill_raw_source(g, workbook: Path, input_dir: Path, dest: Path) -> Path:
-    raw, _manifest = g.load_source_rows(input_dir)
+    raw, manifest = g.load_source_rows(input_dir)
+    # a27c: qry_RawSource stamps every row of a file with that file's decode status (e.g. Imported_NOHEADER).
+    status = {(m.get("SourcePath"), m.get("SourceFile")): m.get("RowImportStatus") or m.get("ImportStatus") for m in manifest}
     wb = load_workbook(workbook)
     idx = wb.sheetnames.index("Raw Source")
     wb.remove(wb["Raw Source"])
@@ -26,7 +28,8 @@ def fill_raw_source(g, workbook: Path, input_dir: Path, dest: Path) -> Path:
     cols = ["SourceFile", "SourcePath", "ImportStatus", "SourceRow"]
     ws.append(cols)
     for r in raw:
-        ws.append([r.get("SourceFile"), r.get("SourcePath"), r.get("ImportStatus") or "Imported", r.get("SourceRow")])
+        ws.append([r.get("SourceFile"), r.get("SourcePath"),
+                   r.get("ImportStatus") or status.get((r.get("SourcePath"), r.get("SourceFile"))) or "Imported", r.get("SourceRow")])
     ws.add_table(Table(displayName="tblRawSource", ref=f"A1:D{max(ws.max_row, 2)}"))
     wb.save(dest)
     return dest
@@ -35,7 +38,8 @@ def fill_raw_source(g, workbook: Path, input_dir: Path, dest: Path) -> Path:
 def recalc(src: Path, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     profile = out_dir / "lo_profile"
-    subprocess.run([soffice(), f"-env:UserInstallation=file://{profile}", "--headless", "--calc",
+    # R5 minor: Path.as_uri() is a valid file URL on Windows too (file:///C:/...), unlike "file://" + path.
+    subprocess.run([soffice(), f"-env:UserInstallation={profile.resolve().as_uri()}", "--headless", "--calc",
                     "--convert-to", "xlsx:Calc MS Excel 2007 XML", "--outdir", str(out_dir), str(src)],
                    check=True, capture_output=True, timeout=600)
     return out_dir / src.name

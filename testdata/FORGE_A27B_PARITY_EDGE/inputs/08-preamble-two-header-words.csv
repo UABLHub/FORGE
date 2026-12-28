@@ -1,0 +1,5 @@
+Vulnerability Detail List
+Filters: ,Severity,Plugin Name
+Generated 2026-12-01
+Scanner,Plugin ID,Plugin Name,Severity,Host,IP Address,Plugin Output,Solution,First Observed
+Tenable.sc,270801,Synthetic plugin 270801,High,pre.example.test,192.0.2.81,preamble probe,Apply synthetic update,2026-11-02

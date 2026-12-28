@@ -1,0 +1,1142 @@
+# ---------------------------------------------------------------------------
+# a27a (RC2 F1): lifecycle integrity. FORGE never silently attaches one finding's owner, evidence or
+# closure to another finding.
+#   D5  fixed 8-character POAM ID code from the stable identity; Manual State stores the identity and
+#       attaches by ID only when the identity agrees; conflicts are visible ("Conflict - not applied").
+#   B3  MatchStatus reports what Power Query applied: every POAM/Baseline query emits ManualStateRow,
+#       ManualStateLink and ManualStateNotes (hidden); the formula reads them with COUNTIF.
+#   B4  closure validity is separate from scanner state: a rejected closure is never "Closure verified".
+#   D6  no Reopened status; Baseline Seed never drives prod status.
+# Exact rules: docs/LIFECYCLE_RULES_a27a.md. Both lanes implement every rule below.
+# ---------------------------------------------------------------------------
+from collections import Counter as _A27ACounter
+
+A27A_HASH_PRIME = 1099511627689    # 2**40 - 87, prime
+A27A_HASH_BASE = 8191              # prime > 255 (one UTF-16LE byte); h * 8191 + byte < 2**53 (exact in M doubles)
+A27A_CODE_LEN = 8                  # 8 Crockford base32 digits = 40 bits, most significant first
+A27A_ID_PREFIXES = ('VUL-', 'COMP-', 'APP-')
+A27A_CONFLICT = 'Conflict \u2013 not applied'
+A27A_CONFLICT_IDENTITY = 'Conflict \u2013 identity missing, not applied'
+A27A_STILL_DETECTED = 'Still detected \u2013 ID changed'
+A27A_REFRESH = 'Refresh needed'
+A27A_DUP_FLAG = 'Duplicate POAM ID \u2013 Manual State not applied'
+A27A_SEP = '\x1f'                  # legacy finding+host join separator (a26a strips U+001F from every input)
+A27A_HIDDEN = ['ManualStateRow', 'ManualStateLink', 'ManualStateNotes']
+A27A_POAM_NOTE = ('This table is rebuilt on every Refresh All: edits typed here are lost. '
+                  'Record owner, milestones, status and closures in Manual State '
+                  '(copy POAM ID and StableIdentity from this row).')
+A27A_KINDS = (('Vulnerability POAM', 'VUL', False), ('Compliance POAM', 'COMP', True), ('Application POAM', 'APP', False))
+
+# Headers. StableIdentity is visible on the POAM sheets (operators copy it); the three link columns are hidden.
+if 'StableIdentity' not in MANUAL_STATE_HEADERS:
+    MANUAL_STATE_HEADERS.append('StableIdentity')
+for _hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS):
+    if 'StableIdentity' not in _hdrs:
+        _hdrs.insert(_hdrs.index('Flags'), 'StableIdentity')
+for _hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS, BASELINE_HEADERS):
+    for _h in A27A_HIDDEN:
+        if _h not in _hdrs:
+            _hdrs.append(_h)
+A26C_MANUAL_FORMULA_HEADERS[:] = ['MatchKey', 'MatchFingerprint', 'MatchStatus']
+# D6: no Reopened status anywhere (dropdowns, colours, paint list).
+while A26C_STATUS_REOPENED in STATUS_VALUES:
+    STATUS_VALUES.remove(A26C_STATUS_REOPENED)
+_DROPDOWN_LISTS['Status'] = ','.join(STATUS_VALUES)
+while 'Reopened' in LIFECYCLE_VALUES:
+    LIFECYCLE_VALUES.remove('Reopened')
+COLOR.pop('Reopened', None)
+_PAINT_VALUE_COLORS.pop('REOPENED', None)
+_TRACE_COLS.update(A27A_HIDDEN)
+
+
+# ---- 1. POAM ID (Python lane) -----------------------------------------------------------------
+def _a27a_utf16le(text: Any) -> bytes:
+    """The UTF-16LE bytes M's Text.ToBinary(t, TextEncoding.Unicode) gives: .NET turns a lone surrogate
+    into U+FFFD, so this does too (a well-formed pair is kept)."""
+    t = '' if text is None else str(text)
+    return t.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace').encode('utf-16-le')
+
+
+def poam_id_hash(key: Any) -> int:
+    """h = (h * 8191 + byte) mod (2^40 - 87) over the UTF-16LE bytes, from 0. Same as fxPOAMIdCode."""
+    h = 0
+    for x in _a27a_utf16le(key):
+        h = (h * A27A_HASH_BASE + x) % A27A_HASH_PRIME
+    return h
+
+
+def poam_id_code(key: Any) -> str:
+    """Fixed 8 Crockford base32 digits of the hash, most significant first (D5: never grows or shrinks)."""
+    h = poam_id_hash(key)
+    return ''.join(A26C_CROCKFORD[(h >> (5 * i)) & 31] for i in range(A27A_CODE_LEN - 1, -1, -1))
+
+
+def _a27a_plugin_slot(plugin: str, finding_key: str) -> str:
+    """The identity's plugin slot. A row with no Plugin ID (D3 Unclassified) uses NOREF: plus its title (the
+    FindingKey's 5th segment on, '|' written as '/'), so two different unclassified findings never share an ID."""
+    return plugin if plugin else 'NOREF:' + '/'.join(finding_key.split('|')[4:])
+
+
+def poam_stable_identity(row: Dict[str, Any], use_control: bool = False) -> str:
+    """SourceFamily | plugin slot | Control Reference (Compliance only) | norm_output(Plugin Output). Same as the
+    StableIdentity column fxAssignPOAMIds writes."""
+    fk = safe_text(row.get('FindingKey'))
+    control = safe_text(row.get('Control Reference')) if use_control else ''
+    return '|'.join([fk.split('|', 1)[0], _a27a_plugin_slot(safe_text(row.get('Plugin ID')), fk), control,
+                     norm_output(row.get('Plugin Output', ''))])
+
+
+def _a27a_ref_source(r: Dict[str, Any], use_control: bool) -> Any:
+    return r.get('Control Reference') if use_control and safe_text(r.get('Control Reference')) else r.get('Plugin ID')
+
+
+def _a27a_add_flag(flags: Any, flag: str) -> str:
+    f = safe_text(flags)
+    return flag if not f else f + '; ' + flag
+
+
+def assign_stable_poam_ids(rows: List[Dict[str, Any]], prefix: str, use_control: bool = False) -> List[Dict[str, Any]]:
+    """D5: POAM ID = <prefix>-<ref>-<8-character code of the stable identity>. No extension, no rank suffix.
+    Rows that share a POAM ID (same stable identity, or a 40-bit hash collision) are flagged and Manual State
+    attaches to none of them. Sets POAM ID, StableIdentity, _DupId (and Flags on shared IDs)."""
+    for r in rows:
+        sid = poam_stable_identity(r, use_control)
+        r['StableIdentity'] = sid
+        r['POAM ID'] = f'{prefix}-{poam_id_ref(_a27a_ref_source(r, use_control))}-{poam_id_code(sid)}'
+    counts = _A27ACounter(r['POAM ID'] for r in rows)
+    for r in rows:
+        r['_DupId'] = counts[r['POAM ID']] > 1
+        if r['_DupId']:
+            r['Flags'] = _a27a_add_flag(r.get('Flags'), A27A_DUP_FLAG)
+    return rows
+
+
+# ---- 2. Closure validity and lifecycle (Python lane) -------------------------------------------
+def _a27a_closure_reasons(is_compliance: bool, just_upper: str, admin: str, cd_raw: Any, run_date: dt.date) -> List[str]:
+    """Why a closure request is rejected (empty = valid). Same rules as fxPOAMLifecycle and fxClosureReasons."""
+    cd_text = safe_text(cd_raw)
+    cd = parse_date(cd_raw) if cd_text else None
+    reasons = []
+    if is_compliance and just_upper in ('', 'PASSED'):
+        reasons.append('Justification missing or PASSED')
+    if not admin:
+        reasons.append('Admin Comments/Evidence missing')
+    if not cd_text:
+        reasons.append('ClosureDate missing')
+    elif cd is None:
+        reasons.append('ClosureDate is not a date')
+    elif cd > run_date:
+        reasons.append('ClosureDate is in the future')
+    return reasons
+
+
+def a26c_lifecycle(row: Dict[str, Any], is_compliance: bool, run_date: dt.date, new_window_days: int) -> Tuple[str, str]:
+    """(Status, ClosureCheck) for one POAM row (a27a: no Reopened, D6; ASCII upper case). Mirrors fxPOAMLifecycle."""
+    ms = _a26b_ascii_upper(safe_text(row.get('_ManualStatus')))
+    close_req = ms.startswith('CLOSED')
+    just = _a26b_ascii_upper(safe_text(row.get('Justification'))) if is_compliance else ''
+    reasons = _a27a_closure_reasons(is_compliance, just, safe_text(row.get('Admin Comments/Evidence')), row.get('_ClosureDate'), run_date)
+    valid = close_req and not reasons
+    first_obs = row.get('_FirstObserved')
+    last_obs = row.get('_LastObserved')
+    computed = (A26C_STATUS_NEW if first_obs is not None and first_obs >= run_date - dt.timedelta(days=new_window_days)
+                else A26C_STATUS_OPEN)
+    cd = parse_date(row.get('_ClosureDate')) if valid else None
+    not_confirmed = valid and last_obs is not None and last_obs > cd
+    if valid:
+        status = A26C_STATUS_NOT_CONFIRMED if not_confirmed else A26C_STATUS_PENDING
+        check = (A26C_CHECK_NOT_CONFIRMED if not_confirmed
+                 else A26C_CHECK_PENDING_NO_LAST if last_obs is None else A26C_CHECK_PENDING)
+    elif close_req:
+        status, check = computed, A26C_CHECK_REJECTED_PREFIX + '; '.join(reasons)
+    elif ms == 'IN PROGRESS':
+        status, check = A26C_STATUS_IN_PROGRESS, ''
+    elif ms == 'OPEN':
+        status, check = A26C_STATUS_OPEN, ''
+    else:
+        status, check = computed, ''
+    return status, check
+
+
+# ---- 3. Manual State matching (Python lane; same rules as fxResolveManualMatches) ---------------
+def _a27a_excel_len(v: Any) -> int:
+    """Excel LEN of a cell value (UTF-16 units), = M Text.Length(Text.From(v)) for text and whole numbers."""
+    if v is None:
+        return 0
+    if isinstance(v, bool):
+        return 4 if v else 5
+    if isinstance(v, int):
+        return len(str(v))
+    if isinstance(v, float):
+        return len(str(int(v))) if v.is_integer() else len(repr(v))
+    return len(str(v).encode('utf-16-le', 'surrogatepass')) // 2
+
+
+def _a27a_cell_text(v: Any) -> str:
+    if v is None:
+        return ''
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def a27a_fingerprint(m: Dict[str, Any]) -> str:
+    """Identifies a Manual State row's content at the last refresh (raw cells, untrimmed): Excel LEN of
+    POAM ID, StableIdentity, POAMRowKey, ManualStateKey, FindingKey, Host (IP), then the POAM ID itself when
+    it is 1..40 units. Same text in qry_ManualState (_MSFp) and the MatchFingerprint formula."""
+    p = m.get('POAM ID')
+    pl = _a27a_excel_len(p)
+    parts = [pl] + [_a27a_excel_len(m.get(h)) for h in ('StableIdentity', 'POAMRowKey', 'ManualStateKey', 'FindingKey', 'Host (IP)')]
+    return '.'.join(str(x) for x in parts) + '.' + (_a27a_cell_text(p) if 0 < pl <= 40 else '')
+
+
+def _a27a_host_list(v: Any) -> List[str]:
+    return sorted({_a26b_ascii_upper(t.strip()) for t in safe_text(v).split(';') if t.strip()}, key=_a26c_ordinal)
+
+
+def _a27a_ref(v: Any) -> str:
+    return poam_id_ref(v) if safe_text(v) else ''
+
+
+def _a27a_key_identity(key: str, use_control: bool) -> str:
+    """The stable identity a POAMRowKey implies (FindingKey|POAM|norm_output): family|plugin|control|output.
+    Lets rc87-era rows (keys only) follow their finding through severity, CVE and title changes."""
+    pos = key.rfind('|POAM|')
+    if pos < 0:
+        return ''
+    segs = key[:pos].split('|')
+    plug = segs[1] if len(segs) > 1 else ''
+    ref = segs[2] if len(segs) > 2 else ''
+    ctl = ref if (use_control and ref != plug) else ''
+    return '|'.join([segs[0], plug if plug else 'NOREF:' + '/'.join(segs[4:]), ctl, key[pos + 6:]])
+
+
+def _a27a_sid_ref(sid: str, use_control: bool) -> str:
+    segs = sid.split('|')
+    plug = segs[1] if len(segs) > 1 else ''
+    ctl = segs[2] if len(segs) > 2 else ''
+    return _a27a_ref(ctl if use_control and ctl else plug)
+
+
+def _a27a_key_ref(key: str, use_control: bool) -> str:
+    segs = key.split('|')
+    if len(segs) < 2:
+        return ''
+    plug = segs[1]
+    ref = segs[2] if len(segs) > 2 else ''
+    ctl = ref if ref != plug else ''
+    return _a27a_ref(ctl if use_control and ctl else plug)
+
+
+def _a27a_id_ref(pid: str, kind: str) -> str:
+    if not pid.startswith(kind + '-'):
+        return ''
+    a, b = pid.find('-'), pid.rfind('-')
+    return pid[a + 1:b] if b > a else ''
+
+
+def _a27a_check_key_from_sid(sid: str) -> str:
+    return '|'.join((sid.split('|') + ['', '', ''])[:3])
+
+
+def _a27a_check_key_from_key(key: str) -> str:
+    segs = key.split('|')
+    if len(segs) < 3:
+        return ''
+    return '|'.join([segs[0], segs[1], segs[2] if segs[2] != segs[1] else ''])
+
+
+def _a27a_row_check_key(r: Dict[str, Any]) -> str:
+    return '|'.join([safe_text(r.get('FindingKey')).split('|', 1)[0], safe_text(r.get('Plugin ID')), safe_text(r.get('Control Reference'))])
+
+
+def _a27a_base_key(r: Dict[str, Any]) -> str:
+    """The Baseline grouping key (merge_baseline_rows / qry_ComplianceBaseline _BaselineKey)."""
+    return safe_text(r.get('FindingKey')) or '|'.join([safe_text(r.get('Plugin ID')), safe_text(r.get('Control Reference')),
+                                                       safe_text(r.get('Compliance Title'))])
+
+
+def _a27a_uniq(xs: Iterable[str]) -> List[str]:
+    out: List[str] = []
+    for x in xs:
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def _a27a_prep_manual(manual: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out = []
+    for i, m in enumerate(manual):
+        pid = _a26b_ascii_upper(safe_text(m.get('POAM ID')))
+        sid_s = safe_text(m.get('StableIdentity'))
+        key = safe_text(m.get('POAMRowKey')) or safe_text(m.get('ManualStateKey')) or safe_text(m.get('FindingKey'))
+        out.append({'i': i, 'n': i + 1, 'fp': a27a_fingerprint(m), 'pid': pid, 'sid_s': sid_s, 'key': key,
+                    'fk': safe_text(m.get('FindingKey')), 'hs': _a27a_host_list(m.get('Host (IP)')),
+                    'modern': bool(sid_s) or pid.startswith(A27A_ID_PREFIXES),
+                    'ck': _a27a_check_key_from_sid(sid_s) if sid_s else (_a27a_check_key_from_key(key) if key else '')})
+    return out
+
+
+def _a27a_decide(sid: str, has_stored: bool, s_id: List[str], s_sid: List[str], s_key: List[str], s_leg: List[str]) -> Tuple[str, List[str]]:
+    """One Manual State row against one POAM table. A = apply (ID/identity or exact key), L = apply (legacy
+    finding + host), C = conflict, M = conflict: the POAM ID matches but no identity backs it, '' = nothing."""
+    if sid and len(s_sid) > 1:
+        return 'C', s_sid
+    if sid and len(s_sid) == 1:
+        t = s_sid[0]
+        others = [x for x in _a27a_uniq(s_id + s_key) if x != t]
+        return ('C', [t] + others) if others else ('A', [t])
+    if sid and s_id:
+        return 'C', s_id                    # the POAM ID points at a finding with another identity
+    if sid and has_stored and s_key:
+        return 'C', s_key                   # the stored identity disagrees with the row its key points at
+    if not sid and s_id:
+        if not s_key:
+            return 'M', s_id                # D5: an ID is never trusted alone
+        if len(s_id) == 1 and s_key == s_id:
+            return 'A', s_id
+        return 'C', _a27a_uniq(s_id + s_key)
+    if s_key:
+        return ('A', s_key) if len(s_key) == 1 else ('C', s_key)
+    if s_leg:
+        return ('L', s_leg) if len(s_leg) == 1 else ('C', s_leg)
+    return '', []
+
+
+def _a27a_collect(decisions: List[Tuple[Dict[str, Any], Tuple[str, List[str]]]]) -> Dict[str, Dict[str, Any]]:
+    """{target: {row, link, state, notes}}. Two or more rows applying to one target: all become conflicts."""
+    applies = _A27ACounter(t[0] for _ms, (k, t) in decisions if k in ('A', 'L'))
+    res: Dict[str, Dict[str, Any]] = {}
+    for ms, (k, targets) in decisions:
+        if k in ('A', 'L') and applies[targets[0]] > 1:
+            k = 'C'
+        for t in targets:
+            info = res.setdefault(t, {'row': None, 'link': '', 'state': None, 'tokens': set()})
+            if k in ('A', 'L'):
+                info.update(row=ms['n'], link=ms['fp'] + '|' + k, state=ms['i'])
+            elif k:
+                info['tokens'].add((ms['n'], ms['fp'], k))
+    for info in res.values():
+        toks = sorted(info.pop('tokens'), key=lambda x: (x[0], x[2]))
+        info['notes'] = (';' + ';'.join(f'{n}|{fp}|{k}' for n, fp, k in toks) + ';') if toks else ''
+    return res
+
+
+def a27a_resolve_poam(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], kind: str) -> Dict[str, Dict[str, Any]]:
+    """Manual State against one POAM table (kind VUL/COMP/APP), exactly as fxResolveManualMatches."""
+    use_control = kind == 'COMP'
+    by_id: Dict[str, List[str]] = defaultdict(list)
+    by_sid: Dict[str, List[str]] = defaultdict(list)
+    by_pk: Dict[str, List[str]] = defaultdict(list)
+    by_fh: Dict[str, List[str]] = defaultdict(list)
+    by_ref: Dict[str, List[str]] = defaultdict(list)
+    hosts: Dict[str, set] = {}
+    dup = set()
+    for r in rows:
+        pk = safe_text(r.get('POAMRowKey'))
+        rid = _a26b_ascii_upper(safe_text(r.get('POAM ID')))
+        if rid:
+            by_id[rid].append(pk)
+        by_sid[safe_text(r.get('StableIdentity'))].append(pk)
+        by_pk[pk].append(pk)
+        hl = _a27a_host_list(r.get('Host (IP)'))
+        hosts[pk] = set(hl)
+        by_fh[safe_text(r.get('FindingKey')) + A27A_SEP + ';'.join(hl)].append(pk)
+        ref = _a27a_ref(_a27a_ref_source(r, use_control))
+        if ref:
+            by_ref[ref].append(pk)
+        if r.get('_DupId'):
+            dup.add(pk)
+    decisions = []
+    for ms in prep:
+        if not (ms['pid'] or ms['sid_s'] or ms['key']):
+            continue
+        sid = ms['sid_s'] or (_a27a_key_identity(ms['key'], use_control) if ms['key'] else '')
+        s_id = _a27a_uniq(by_id.get(ms['pid'], [])) if ms['pid'] else []
+        s_sid = _a27a_uniq(by_sid.get(sid, [])) if sid else []
+        s_key = _a27a_uniq(by_pk.get(ms['key'], [])) if ms['key'] else []
+        fh = '' if (ms['modern'] or not ms['key'] or not ms['fk'] or not ms['hs']) else ms['fk'] + A27A_SEP + ';'.join(ms['hs'])
+        s_leg = _a27a_uniq(by_fh.get(fh, [])) if fh else []
+        k, t = _a27a_decide(sid, bool(ms['sid_s']), s_id, s_sid, s_key, s_leg)
+        if k in ('A', 'L') and t[0] in dup:
+            k = 'C'
+        if not k:
+            ref = ((_a27a_sid_ref(sid, use_control) if sid else '')
+                   or (_a27a_key_ref(ms['key'], use_control) if ms['key'] else '')
+                   or _a27a_id_ref(ms['pid'], kind))
+            hs = set(ms['hs'])
+            seen = [pk for pk in by_ref.get(ref, []) if not hs or hosts[pk] & hs] if ref else []
+            if seen:
+                k, t = 'S', _a27a_uniq(seen)
+        if k:
+            decisions.append((ms, (k, t)))
+    return _a27a_collect(decisions)
+
+
+def a27a_resolve_baseline(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], open_checks: set, current_keys: set) -> Dict[str, Dict[str, Any]]:
+    """Manual State against the Compliance Baseline (fxResolveBaselineMatches): a row attaches to the passing
+    check with the same family|plugin|control (from its stored identity, else its key) when that check fails
+    nowhere in this scan and the Baseline row comes from this scan. Several Baseline rows -> conflict."""
+    by_ck: Dict[str, List[str]] = defaultdict(list)
+    for r in rows:
+        bk = _a27a_base_key(r)
+        if bk in current_keys:
+            by_ck[_a27a_row_check_key(r)].append(bk)
+    decisions = []
+    for ms in prep:
+        if not (ms['pid'] or ms['sid_s'] or ms['key']):
+            continue
+        ck = ms['ck']
+        if not ck or ck in open_checks:
+            continue
+        c = _a27a_uniq(by_ck.get(ck, []))
+        if c:
+            decisions.append((ms, ('A' if len(c) == 1 else 'C', c)))
+    return _a27a_collect(decisions)
+
+
+def _a27a_overlay_poam(rows: List[Dict[str, Any]], headers: List[str], manual: List[Dict[str, Any]], res: Dict[str, Dict[str, Any]]) -> None:
+    for r in rows:
+        info = res.get(safe_text(r.get('POAMRowKey')))
+        r['_ManualStatus'] = ''
+        r['_ClosureDate'] = None
+        r['ManualStateRow'] = info['row'] if info else None
+        r['ManualStateLink'] = info['link'] if info else ''
+        r['ManualStateNotes'] = info['notes'] if info else ''
+        if not info or info['state'] is None:
+            continue
+        state = manual[info['state']]
+        for field in A26C_MANUAL_CARRY_FIELDS:
+            if field in headers and safe_text(state.get(field)):
+                r[field] = state[field]
+        r['_ManualStatus'] = _a26b_ascii_upper(safe_text(state.get('Status')))
+        r['_ClosureDate'] = state.get('ClosureDate')
+
+
+def _a27a_overlay_baseline(rows: List[Dict[str, Any]], manual: List[Dict[str, Any]], res: Dict[str, Dict[str, Any]], run_date: dt.date) -> None:
+    """B4: scanner state (Status Closed, Justification PASSED) is untouched; ClosureCheck says whether the
+    operator's closure is valid ("Closure verified") or not ("Rejected: <reasons>")."""
+    for r in rows:
+        info = res.get(_a27a_base_key(r))
+        r['ClosureCheck'] = ''
+        r['ManualStateRow'] = info['row'] if info else None
+        r['ManualStateLink'] = info['link'] if info else ''
+        r['ManualStateNotes'] = info['notes'] if info else ''
+        if not info or info['state'] is None:
+            continue
+        st = manual[info['state']]
+        if not _a26b_ascii_upper(safe_text(st.get('Status'))).startswith('CLOSED'):
+            continue
+        if safe_text(st.get('Admin Comments/Evidence')):
+            r['Admin Comments/Evidence'] = st['Admin Comments/Evidence']
+        reasons = _a27a_closure_reasons(True, _a26b_ascii_upper(safe_text(st.get('Justification'))),
+                                        safe_text(r.get('Admin Comments/Evidence')), st.get('ClosureDate'), run_date)
+        r['ClosureCheck'] = A26C_CHECK_VERIFIED if not reasons else A26C_CHECK_REJECTED_PREFIX + '; '.join(reasons)
+
+
+def _a27a_core(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]], manual: List[Dict[str, Any]],
+               run_date: dt.date, new_window_days: int):
+    vuln_rows = [r for r in norm if r.get('ExpectedRoute') == 'Vulnerability POAM' and normalize_status(r.get('Status')) != 'Closed']
+    comp_rows = [r for r in norm if r.get('ExpectedRoute') == 'Compliance POAM' and normalize_status(r.get('Status')) != 'Closed']
+    app_rows = [r for r in norm if r.get('ExpectedRoute') == 'Application POAM' and normalize_status(r.get('Status')) != 'Closed']
+    current_base_rows = [r for r in norm if r.get('ExpectedRoute') == 'Compliance Baseline']
+    # H7 content rule (Dev companion only): a seed check that fails again leaves the Baseline. No status (D6).
+    active_comp_keys = {_v25_baseline_identity(r) for r in comp_rows if _v25_baseline_identity(r)}
+    filtered_seed = [r for r in baseline_seed if _v25_baseline_identity(r) not in active_comp_keys]
+    prep = _a27a_prep_manual(manual)
+    sources = {'Vulnerability POAM': vuln_rows, 'Compliance POAM': comp_rows, 'Application POAM': app_rows}
+    headers_of = {'Vulnerability POAM': VULN_HEADERS, 'Compliance POAM': COMP_HEADERS, 'Application POAM': APP_HEADERS}
+    data: Dict[str, List[Dict[str, Any]]] = {}
+    applied: List[Tuple[Dict[str, Any], int]] = []
+    for sheet, prefix, is_comp in A27A_KINDS:
+        rows = aggregate(sources[sheet], headers_of[sheet], prefix)
+        if sheet == 'Vulnerability POAM':
+            rows = _lite_vuln_ordered(rows)
+        groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for s in sources[sheet]:
+            groups[s['POAMRowKey']].append(s)
+        for r in rows:
+            grp = groups.get(r['POAMRowKey'], [])
+            r['_FirstObserved'] = _a26c_group_date(grp, 'First Observed', min)
+            r['_LastObserved'] = _a26c_group_date(grp, 'Last Observed', max)
+        assign_stable_poam_ids(rows, prefix, use_control=is_comp)
+        res = a27a_resolve_poam(rows, prep, prefix)
+        _a27a_overlay_poam(rows, headers_of[sheet], manual, res)
+        by_pk = {safe_text(r.get('POAMRowKey')): r for r in rows}
+        applied += [(by_pk[t], info['state']) for t, info in res.items() if info['state'] is not None]
+        for r in rows:
+            r['Status'], r['ClosureCheck'] = a26c_lifecycle(r, is_comp, run_date, new_window_days)
+            r['SLAStatus'] = sla_status(r.get('DueDate'), 'Closed' if r['Status'] == A26C_STATUS_PENDING else r['Status'])
+        data[sheet] = rows
+    # Compliance Baseline: this scan's passing checks merged with the seed (Dev); closure checked per D1/B4.
+    current_base = []
+    for r in aggregate(current_base_rows, BASELINE_HEADERS, 'BASE'):
+        rr = dict(r)
+        rr['Status'] = 'Closed'
+        rr['Justification'] = rr.get('Justification') or 'PASSED'
+        current_base.append(rr)
+    baseline = merge_baseline_rows(filtered_seed, current_base)
+    _a26c_current_first(baseline, filtered_seed, current_base, ('Admin Comments/Evidence',))
+    open_checks = {_a27a_row_check_key(r) for r in comp_rows}
+    current_keys = {_a27a_base_key(r) for r in current_base}
+    bres = a27a_resolve_baseline(baseline, prep, open_checks, current_keys)
+    _a27a_overlay_baseline(baseline, manual, bres, run_date)
+    data = {'Source Pivot': norm,
+            'Vulnerability POAM': data['Vulnerability POAM'],
+            'Compliance POAM': data['Compliance POAM'],
+            'Application POAM': data['Application POAM'],
+            'Compliance Baseline': baseline,
+            'Needs Classification': [r for r in norm if r.get('RouteStatus') == 'Needs Classification']}
+    data['Route Reconciliation'] = _a26c_route_reconciliation(norm, data)
+    return data, applied
+
+
+def build_lifecycle_tables(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]],
+                           manual_state: Optional[List[Dict[str, Any]]] = None,
+                           run_date: Optional[dt.date] = None,
+                           new_window_days: int = A26C_NEW_WINDOW_DAYS_DEFAULT) -> Tuple[Dict[str, List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """a27a: stable IDs, lifecycle, closures and Manual State matching (both lanes' rules).
+    Returns (data, Manual State rows). Dev convenience (A11 path): a row applied to a POAM row takes that
+    row's keys, POAM ID and StableIdentity; rows applied to the Baseline keep theirs (M02). The tables are
+    then rebuilt from the rewritten rows, because those are the rows the workbook (and Power Query) sees."""
+    run_date = run_date or dt.date.today()
+    manual = [dict(m) for m in (manual_state or [])]
+    data, applied = _a27a_core(norm, baseline_seed, manual, run_date, new_window_days)
+    changed = False
+    for dest, idx in applied:
+        state = manual[idx]
+        new = {'POAMRowKey': dest.get('POAMRowKey', ''), 'ManualStateKey': dest.get('POAMRowKey', ''),
+               'FindingKey': dest.get('FindingKey', ''), 'Host (IP)': dest.get('Host (IP)', ''),
+               'POAM ID': dest.get('POAM ID', ''), 'StableIdentity': dest.get('StableIdentity', '')}
+        for k, v in new.items():
+            if state.get(k) != v:
+                state[k] = v
+                changed = True
+    if changed:
+        data, _applied = _a27a_core(norm, baseline_seed, manual, run_date, new_window_days)
+    return data, manual
+
+
+def make_tables_lite(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    return build_lifecycle_tables(norm, baseline_seed, [])[0]
+
+
+# ---- 4. Manual State formulas: MatchStatus reads what Power Query applied (B3) -----------------
+def _a27a_esc(x: str) -> str:
+    return f'SUBSTITUTE(SUBSTITUTE(SUBSTITUTE({x},"~","~~"),"*","~*"),"?","~?")'
+
+
+def a26c_manual_state_formulas() -> Dict[str, str]:
+    """MatchKey (hidden helper), MatchFingerprint (hidden helper) and MatchStatus. MatchStatus never re-derives a
+    match: it looks up this row's position and fingerprint in the hidden ManualStateRow / ManualStateLink /
+    ManualStateNotes columns Power Query wrote (COUNTIF on short values, no EXACT across tables)."""
+    this = _a26c_this
+    pid, sid, prk, msk, fk, host = (this('POAM ID'), this('StableIdentity'), this('POAMRowKey'), this('ManualStateKey'),
+                                    this('FindingKey'), this('Host (IP)'))
+    tables = [t for _s, t in A26C_POAM_TABLES]
+    n = '(ROW()-ROW(tblManualState[#Headers]))'
+    F = this('MatchFingerprint')
+
+    def total(term) -> str:
+        return '(' + '+'.join(f'IFERROR({term(t)},0)' for t in tables) + ')'
+
+    def L(x: str) -> str:
+        return f'LEN({x})'
+    fp = (f'{L(pid)}&"."&{L(sid)}&"."&{L(prk)}&"."&{L(msk)}&"."&{L(fk)}&"."&{L(host)}&"."'
+          f'&IF(AND({L(pid)}>0,{L(pid)}<=40),{pid}&"","")')
+    match_key = (f'=IF(LEN({prk})>0,{prk}&"",IF(LEN({msk})>0,{msk}&"",{fk}&""))')
+    applied_a = total(lambda t: f'COUNTIFS({t}[ManualStateRow],{n},{t}[ManualStateLink],{F}&"|A")')
+    applied_l = total(lambda t: f'COUNTIFS({t}[ManualStateRow],{n},{t}[ManualStateLink],{F}&"|L")')
+
+    def tok(k: str) -> str:
+        return total(lambda t: f'COUNTIF({t}[ManualStateNotes],"*;"&{n}&"|"&{F}&"|{k};*")')
+    any_pos = total(lambda t: f'COUNTIF({t}[ManualStateRow],{n})+COUNTIF({t}[ManualStateNotes],"*;"&{n}&"|*")')
+    tpid = f'TRIM({pid}&"")'
+    pid_hit = '(' + '+'.join(f'IFERROR(COUNTIF({t}[POAM ID],{_a27a_esc(tpid)}),0)' for t in tables[:3]) + ')'
+    k = f'TRIM({this("MatchKey")}&"")'
+    kfk = f'IFERROR(LEFT({k},FIND("|POAM|",{k})-1),{k})'
+    key_hit = '(' + '+'.join(f'IFERROR(IF(IFERROR(COUNTIF({t}[FindingKey],{_a27a_esc(kfk)}),1)>0,SUMPRODUCT(--EXACT({t}[POAMRowKey],{k})),0),0)'
+                             for t in tables[:3]) + ')'   # keys never attach on the Baseline
+    blank = f'AND(LEN({tpid})=0,LEN(TRIM({sid}&""))=0,LEN(TRIM({prk}&""))=0,LEN(TRIM({msk}&""))=0,LEN(TRIM({fk}&""))=0)'
+    status = (f'=IF({blank},"",IF({applied_a}>0,"{A26C_MATCHED}",IF({applied_l}>0,"{A26C_MATCHED_FALLBACK}",'
+              f'IF({tok("C")}>0,"{A27A_CONFLICT}",IF({tok("M")}>0,"{A27A_CONFLICT_IDENTITY}",IF({tok("S")}>0,"{A27A_STILL_DETECTED}",'
+              f'IF({any_pos}>0,"{A27A_REFRESH}",IF(AND(LEN({tpid})>0,{pid_hit}>0),"{A27A_REFRESH}",'
+              f'IF(LEN({k})=0,"{A26C_NO_LONGER_DETECTED}",IF({key_hit}>0,"{A27A_REFRESH}","{A26C_NO_LONGER_DETECTED}"))))))))))')
+    return {'MatchKey': match_key, 'MatchFingerprint': '=' + _a27a_esc(fp), 'MatchStatus': status}
+
+
+def a26c_manual_state_check_cells(first_col: int) -> List[Tuple[str, str, str, str]]:
+    """(label cell, label, value cell, formula) for the count block to the right of tblManualState."""
+    lab, val = get_column_letter(first_col), get_column_letter(first_col + 1)
+    ms = 'tblManualState[MatchStatus]'
+
+    def checks(text: str) -> str:
+        return '+'.join(f'IFERROR(COUNTIF({t}[ClosureCheck],"{text}"),0)' for _s, t in A26C_POAM_TABLES[:3])
+    rows = [
+        ('Manual State rows in use', f'SUMPRODUCT(--(LEN({ms})>0))'),
+        ('Reattached to a current row', f'COUNTIF({ms},"{A26C_MATCHED}")+COUNTIF({ms},"{A26C_MATCHED_FALLBACK}")'),
+        ('No longer detected', f'COUNTIF({ms},"{A26C_NO_LONGER_DETECTED}")'),
+        ('Still detected - ID changed (re-link)', f'COUNTIF({ms},"{A27A_STILL_DETECTED}")'),
+        ('Conflict - not applied (fix the row)', f'COUNTIF({ms},"Conflict*")'),
+        ('Refresh needed (edited or sorted since refresh)', f'COUNTIF({ms},"{A27A_REFRESH}")'),
+        ('Closures rejected (all POAMs)', checks('Rejected*')),
+        ('Closures pending verification', checks('Pending verification*')),
+        ('Closures not confirmed', checks(A26C_CHECK_NOT_CONFIRMED)),
+        ('Closures verified (Baseline)', f'IFERROR(COUNTIF(tblComplianceBaseline[ClosureCheck],"{A26C_CHECK_VERIFIED}"),0)'),
+        ('Closures rejected (Baseline)', 'IFERROR(COUNTIF(tblComplianceBaseline[ClosureCheck],"Rejected*"),0)'),
+    ]
+    out = [(f'{lab}1', 'Manual State check: MatchStatus shows what the last Refresh All applied '
+            '(Excel formulas; Power Query never reads these cells)', f'{val}1', '')]
+    for i, (label, formula) in enumerate(rows, start=2):
+        out.append((f'{lab}{i}', label, f'{val}{i}', '=' + formula))
+    return out
+
+
+def _a26c_layout_headers() -> List[str]:
+    return list(MANUAL_STATE_HEADERS) + list(A26C_MANUAL_FORMULA_HEADERS)
+
+
+_a27a_prev_write_manual_state_sheet = _a26c_write_manual_state_sheet
+
+
+def _a26c_write_manual_state_sheet(wb, rows: List[Dict[str, Any]]) -> None:
+    _a27a_prev_write_manual_state_sheet(wb, rows)
+    ws = wb['Manual State']
+    headers = _a26c_layout_headers()
+    ws.column_dimensions[get_column_letter(headers.index('MatchFingerprint') + 1)].hidden = True
+    ws.column_dimensions[get_column_letter(headers.index('MatchStatus') + 1)].width = 34
+
+
+def _a27a_xl_trim(v: Any) -> str:
+    """Excel TRIM(v&""): ASCII spaces only; leading/trailing removed, inner runs collapsed to one."""
+    return ' '.join(p for p in _a27a_cell_text(v).split(' ') if p != '')
+
+
+def manual_state_match_report(manual_rows: List[Dict[str, Any]], data: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """The values the MatchStatus formula shows (Excel semantics: COUNTIF/COUNTIFS case-insensitive,
+    wildcards escaped, EXACT case-sensitive), computed from the hidden columns the lanes wrote.
+    The Dev gate compares these with the native workbook."""
+    tables = [data.get(sheet, []) for sheet, _t in A26C_POAM_TABLES]
+    links: Dict[int, set] = defaultdict(set)
+    rows_used = set()
+    notes = []
+    for rows in tables:
+        for r in rows:
+            n = r.get('ManualStateRow')
+            if n not in (None, ''):
+                rows_used.add(int(n))
+                links[int(n)].add(_a27a_cell_text(r.get('ManualStateLink')).upper())
+            t = _a27a_cell_text(r.get('ManualStateNotes'))
+            if t:
+                notes.append(t.upper())
+    poam_ids = {_a27a_cell_text(r.get('POAM ID')).upper() for rows in tables[:3] for r in rows}
+    fks = [{_a27a_cell_text(r.get('FindingKey')).upper() for r in rows} for rows in tables]
+    prks = [{_a27a_cell_text(r.get('POAMRowKey')) for r in rows} for rows in tables]
+    statuses = []
+    for i, m in enumerate(manual_rows):
+        n = i + 1
+        fp = a27a_fingerprint(m).upper()
+        tpid = _a27a_xl_trim(m.get('POAM ID'))
+        if not tpid and not any(_a27a_xl_trim(m.get(h)) for h in ('StableIdentity', 'POAMRowKey', 'ManualStateKey', 'FindingKey')):
+            statuses.append('')
+            continue
+
+        def tok(kind: str) -> bool:
+            needle = f';{n}|{fp}|{kind};'
+            return any(needle in t for t in notes)
+        if fp + '|A' in links.get(n, set()):
+            statuses.append(A26C_MATCHED)
+        elif fp + '|L' in links.get(n, set()):
+            statuses.append(A26C_MATCHED_FALLBACK)
+        elif tok('C'):
+            statuses.append(A27A_CONFLICT)
+        elif tok('M'):
+            statuses.append(A27A_CONFLICT_IDENTITY)
+        elif tok('S'):
+            statuses.append(A27A_STILL_DETECTED)
+        elif n in rows_used or any(f';{n}|' in t for t in notes):
+            statuses.append(A27A_REFRESH)
+        elif tpid and tpid.upper() in poam_ids:
+            statuses.append(A27A_REFRESH)
+        else:
+            raw_key = next((_a27a_cell_text(m.get(h)) for h in ('POAMRowKey', 'ManualStateKey') if _a27a_excel_len(m.get(h)) > 0),
+                           _a27a_cell_text(m.get('FindingKey')))
+            k = _a27a_xl_trim(raw_key)
+            if not k:
+                statuses.append(A26C_NO_LONGER_DETECTED)
+                continue
+            kfk = k[:k.find('|POAM|')] if '|POAM|' in k else k
+            hit = False
+            for j in range(3):   # the formula checks the three POAM tables (keys never attach on the Baseline)
+                pre = True if len(kfk) > 255 else (kfk.upper() in fks[j])
+                if pre and k in prks[j]:
+                    hit = True
+            statuses.append(A27A_REFRESH if hit else A26C_NO_LONGER_DETECTED)
+    counts = {v: statuses.count(v) for v in (A26C_MATCHED, A26C_MATCHED_FALLBACK, A27A_CONFLICT, A27A_CONFLICT_IDENTITY,
+                                             A27A_STILL_DETECTED, A27A_REFRESH, A26C_NO_LONGER_DETECTED)}
+    counts['reattached'] = counts[A26C_MATCHED] + counts[A26C_MATCHED_FALLBACK]
+    counts['conflicts'] = counts[A27A_CONFLICT] + counts[A27A_CONFLICT_IDENTITY]
+    closure = {}
+    for sheet, _t in A26C_POAM_TABLES:
+        for r in data.get(sheet, []):
+            c = safe_text(r.get('ClosureCheck'))
+            if c:
+                label = 'rejected' if c.startswith(A26C_CHECK_REJECTED_PREFIX) else c
+                closure[label] = closure.get(label, 0) + 1
+    return {'statuses': [s for s in statuses if s], 'aligned_statuses': list(statuses), 'counts': counts, 'closure_checks': closure}
+
+
+# ---- 5. Query-loaded sheets: no editable dropdowns, a note pointing to Manual State (R1 MAJOR-5) --
+def _a27a_note_validation():
+    dv = DataValidation(allow_blank=True, showInputMessage=True, showErrorMessage=False,
+                        promptTitle='Edit in Manual State', prompt=A27A_POAM_NOTE[:255])
+    return dv
+
+
+def add_validations_and_cf(ws, headers: List[str]):
+    """Query-loaded sheets: colour rules and the amber "unrecognized value" rule only; no dropdown (an edit
+    here is lost on the next refresh). Operator columns show an input note pointing to Manual State."""
+    lists = {'Status': STATUS_VALUES, 'Justification': JUSTIFICATION_VALUES, 'Severity': SEVERITY_VALUES, 'CAT': CAT_VALUES, 'SLAStatus': SLA_VALUES}
+    maxrow = max(ws.max_row + 200, 500)
+    note = _a27a_note_validation()
+    ws.add_data_validation(note)
+    for idx, h in enumerate(headers, start=1):
+        col = get_column_letter(idx)
+        if h in lists or h in A26C_MANUAL_CARRY_FIELDS or h == 'POAM ID':
+            note.add(f'{col}2:{col}{maxrow}')
+        if h not in lists:
+            continue
+        vals = lists[h]
+        for val, (fill, font) in COLOR.items():
+            if val in vals:
+                ws.conditional_formatting.add(f'{col}2:{col}{maxrow}', CellIsRule(operator='equal', formula=[f'"{val}"'], fill=PatternFill('solid', fgColor=fill), font=Font(color=font)))
+        first_cell = f'{col}2'
+        fallback = f'=AND({first_cell}<>"",NOT(OR(' + ','.join([f'{first_cell}="{v}"' for v in vals]) + ')))'
+        ws.conditional_formatting.add(f'{col}2:{col}{maxrow}', FormulaRule(formula=[fallback], fill=PatternFill('solid', fgColor='FFF2CC'), font=Font(color='7F6000')))
+
+
+def _a27a_input_note_com(rng) -> None:
+    """COM: an input message (xlValidateInputOnly, no dropdown, any value) pointing to Manual State."""
+    rng.Validation.Delete()
+    added = False
+    for add in (lambda: rng.Validation.Add(0, 1, 1), lambda: rng.Validation.Add(Type=0)):
+        try:
+            add()
+            added = True
+            break
+        except Exception:
+            continue
+    if added:
+        rng.Validation.InputTitle = 'Edit in Manual State'
+        rng.Validation.InputMessage = A27A_POAM_NOTE[:255]
+        rng.Validation.ShowInput = True
+        rng.Validation.ShowError = False
+
+
+def hide_internal_trace_columns(wb: Workbook):
+    trace = {'FindingKey', 'POAMRowKey', 'EvidenceVariantKeyList', 'EvidenceVariantKey', 'SourceRowCount'} | set(A27A_HIDDEN)
+    for ws in wb.worksheets:
+        if ws.max_row < 1:
+            continue
+        for idx, cell in enumerate(ws[1], start=1):
+            if safe_text(cell.value) in trace:
+                ws.column_dimensions[get_column_letter(idx)].hidden = True
+
+
+_a27a_prev_create_base_workbook = create_base_workbook
+
+
+def create_base_workbook(data: Dict[str, List[Dict[str, Any]]], manifest: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], run_id: str, environment: str, system_owner: str, isso_issm: str, baseline_seed: Optional[List[Dict[str, Any]]]=None) -> Workbook:
+    wb = _a27a_prev_create_base_workbook(data, manifest, manual, run_id, environment, system_owner, isso_issm, baseline_seed)
+    from openpyxl.comments import Comment
+    for sheet, _t in A26C_POAM_TABLES:
+        if sheet in wb.sheetnames:
+            wb[sheet]['A1'].comment = Comment(A27A_POAM_NOTE, 'FORGE')
+    return wb
+
+
+def _a26c_post_load_formulas_com(wb, mark=None) -> None:
+    """COM: re-apply the Manual State formula columns (as calculated columns) and the count block, and the
+    "edit in Manual State" note on each query-loaded sheet's first header cell."""
+    try:
+        ws = wb.Worksheets('Manual State')
+        lo = ws.ListObjects('tblManualState')
+        for col_name, formula in a26c_manual_state_formulas().items():
+            rng = lo.ListColumns(col_name).DataBodyRange
+            if rng is not None:
+                rng.Formula = formula
+        first = len(_a26c_layout_headers()) + 2
+        for cell, label, value_cell, formula in a26c_manual_state_check_cells(first):
+            ws.Range(cell).Value = label
+            if formula:
+                ws.Range(value_cell).Formula = formula
+        if mark:
+            mark('A26C_MANUAL_STATE_FORMULAS_DONE')
+    except Exception as exc:
+        if mark:
+            mark('A26C_MANUAL_STATE_FORMULAS_FAIL', error=str(exc))
+        raise RuntimeError('a26c: Manual State formula columns could not be applied: ' + str(exc))
+    for sheet, _t in A26C_POAM_TABLES:
+        try:
+            cell = wb.Worksheets(sheet).Range('A1')
+            try:
+                cell.ClearComments()
+            except Exception:
+                pass
+            cell.AddComment(A27A_POAM_NOTE)
+        except Exception as exc:
+            if mark:
+                mark('A27A_POAM_NOTE_FAIL', sheet=sheet, error=str(exc)[:200])
+
+
+# ---- 6. Power Query lane ------------------------------------------------------------------------
+_A27A_M = {
+    'fxPOAMIdCode': '''(key as any) as text =>
+let
+    // a27a (D5): h = (h * 8191 + byte) mod (2^40 - 87) over the UTF-16LE bytes (R2 B1: bytes, not characters,
+    // so non-BMP text never errors); every intermediate < 2^53. 8 Crockford base32 digits, most significant first.
+    t = if key = null then "" else Text.From(key),
+    P = 1099511627689,
+    b = Binary.ToList(Text.ToBinary(t, TextEncoding.Unicode, false)),
+    h = List.Accumulate(b, 0, (s, x) => Number.Mod(s * 8191 + x, P)),
+    A = "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+    out = Text.Combine(List.Transform({7, 6, 5, 4, 3, 2, 1, 0}, (i) => Text.At(A, Number.Mod(Number.IntegerDivide(h, Number.Power(32, i)), 32))))
+in
+    out''',
+    'fxAssignPOAMIds': '''(t as table, prefix as text, useControl as logical) as table =>
+let
+    // a27a (D5): POAM ID = prefix-ref-code(StableIdentity); fixed length, no collision extension, no rank suffix.
+    WithKey = Table.AddColumn(t, "StableIdentity", each let fk = fxSafeText([FindingKey]), p = fxSafeText([#"Plugin ID"]) in Text.Combine({Text.BeforeDelimiter(fk, "|"), if p <> "" then p else "NOREF:" & Text.Combine(List.Skip(Text.Split(fk, "|"), 4), "/"), if useControl then fxSafeText([#"Control Reference"]) else "", fxNormOutput([#"Plugin Output"])}, "|"), type text),
+    WithId = Table.AddColumn(WithKey, "POAM ID", each prefix & "-" & fxPOAMIdRef(if useControl and fxSafeText([#"Control Reference"]) <> "" then [#"Control Reference"] else [#"Plugin ID"]) & "-" & fxPOAMIdCode([StableIdentity]), type text),
+    // R4 F3: hash once; every later step reads this buffer.
+    Hashed = Table.Buffer(WithId),
+    IdCounts = Table.Group(Hashed, {"POAM ID"}, {{"_IdN", each Table.RowCount(_), Int64.Type}}),
+    DupIds = List.Buffer(Table.SelectRows(IdCounts, each [_IdN] > 1)[#"POAM ID"]),
+    WithDup = Table.AddColumn(Hashed, "_DupId", each List.Contains(DupIds, [#"POAM ID"]), type logical),
+    Flagged = if List.IsEmpty(DupIds) then WithDup
+        else Table.RenameColumns(Table.RemoveColumns(Table.AddColumn(WithDup, "_FlagsA27", each if [_DupId] then (if fxSafeText([Flags]) = "" then "DUP_FLAG" else fxSafeText([Flags]) & "; DUP_FLAG") else [Flags]), {"Flags"}), {{"_FlagsA27", "Flags"}})
+in
+    Flagged''',
+    'fxClosureReasons': '''(isCompliance as logical, justification as any, admin as any, cdRaw as any, runDate as date) as list =>
+let
+    // a27a (B4): why a closure request is rejected (empty list = valid); the rules of fxPOAMLifecycle.
+    just = if isCompliance then fxAsciiUpper(fxSafeText(justification)) else "",
+    a = fxSafeText(admin),
+    cdText = fxSafeText(cdRaw),
+    cd = if cdText = "" then null else fxParseDate(cdRaw)
+in
+    List.Select({
+        if isCompliance and (just = "" or just = "PASSED") then "Justification missing or PASSED" else "",
+        if a = "" then "Admin Comments/Evidence missing" else "",
+        if cdText = "" then "ClosureDate missing" else if cd = null then "ClosureDate is not a date" else if cd > runDate then "ClosureDate is in the future" else ""
+    }, each _ <> "")''',
+    'fxManualDecisionsToTargets': '''(D as table) as table =>
+let
+    // a27a: per-target result of the Manual State decisions. Two rows applying to one target -> both conflicts.
+    E = Table.SelectRows(Table.ExpandListColumn(Table.SelectColumns(D, {"_MSRow", "_MSFp", "_State", "K", "T"}), "T"), each [K] <> "" and [T] <> null),
+    Applies = Table.SelectRows(E, each [K] = "A" or [K] = "L"),
+    Counts = Table.Group(Applies, {"T"}, {{"_n", each Table.RowCount(_), Int64.Type}}),
+    E1 = Table.NestedJoin(E, {"T"}, Counts, {"T"}, "_Cnt", JoinKind.LeftOuter),
+    E2 = Table.AddColumn(E1, "K2", each if ([K] = "A" or [K] = "L") and not Table.IsEmpty([_Cnt]) and [_Cnt]{0}[_n] > 1 then "C" else [K], type text),
+    Applied = Table.SelectRows(E2, each [K2] = "A" or [K2] = "L"),
+    AppliedOut = Table.SelectColumns(Table.AddColumn(Applied, "ManualStateLink", each [_MSFp] & "|" & [K2], type text), {"T", "_MSRow", "ManualStateLink", "_State"}),
+    Tokens = Table.SelectRows(E2, each [K2] = "C" or [K2] = "M" or [K2] = "S"),
+    Notes = Table.Group(Tokens, {"T"}, {{"ManualStateNotes", each let s = Table.Sort(Table.Distinct(Table.SelectColumns(_, {"_MSRow", "_MSFp", "K2"})), {{"_MSRow", Order.Ascending}, {"K2", Order.Ascending}}) in ";" & Text.Combine(List.Transform(List.Zip({s[_MSRow], s[_MSFp], s[K2]}), each Text.From(_{0}) & "|" & _{1} & "|" & _{2}), ";") & ";", type text}}),
+    Keys = Table.Distinct(Table.Combine({Table.SelectColumns(AppliedOut, {"T"}), Table.SelectColumns(Notes, {"T"})})),
+    J1 = Table.NestedJoin(Keys, {"T"}, AppliedOut, {"T"}, "_A", JoinKind.LeftOuter),
+    J2 = Table.NestedJoin(J1, {"T"}, Notes, {"T"}, "_N", JoinKind.LeftOuter),
+    O1 = Table.AddColumn(J2, "ManualStateRow", each if Table.IsEmpty([_A]) then null else [_A]{0}[_MSRow]),
+    O2 = Table.AddColumn(O1, "ManualStateLink", each if Table.IsEmpty([_A]) then null else [_A]{0}[ManualStateLink]),
+    O3 = Table.AddColumn(O2, "Chosen", each if Table.IsEmpty([_A]) then null else [_A]{0}[_State]),
+    O4 = Table.AddColumn(O3, "ManualStateNotes", each if Table.IsEmpty([_N]) then "" else [_N]{0}[ManualStateNotes], type text),
+    Out = Table.RenameColumns(Table.SelectColumns(O4, {"T", "ManualStateRow", "ManualStateLink", "Chosen", "ManualStateNotes"}), {{"T", "Target"}})
+in
+    Out''',
+    'fxResolveManualMatches': '''(Current as table, Manual as table, kind as text) as table =>
+let
+    // a27a (D5): per Manual State row: identity (stored, else implied by its POAMRowKey), checked against the
+    // POAM ID and the key; then the exact key; then the A11 finding + host reattach, never for a row with a
+    // modern ID or a stored identity (M01). Conflicts (C), unverified IDs (M) and still-detected findings (S)
+    // are written as tokens on the rows they involve. Joins only; no per-row table scans.
+    useControl = kind = "COMP",
+    Sep = "#(001F)",
+    HostSig = (v as any) as list => List.Sort(List.Distinct(List.Select(List.Transform(Text.Split(fxSafeText(v), ";"), each fxAsciiUpper(Text.Trim(_))), each _ <> "")), Comparer.Ordinal),
+    Seg = (l as list, i as number) as text => if List.Count(l) > i then l{i} else "",
+    RefOf = (v as any) as text => if fxSafeText(v) = "" then "" else fxPOAMIdRef(v),
+    KeyIdentity = (k as text) as text => if not Text.Contains(k, "|POAM|") then "" else
+        let pos = Text.PositionOf(k, "|POAM|", Occurrence.Last), segs = Text.Split(Text.Start(k, pos), "|"),
+            plug = Seg(segs, 1), ref = Seg(segs, 2), ctl = if useControl and ref <> plug then ref else ""
+        in Text.Combine({segs{0}, if plug <> "" then plug else "NOREF:" & Text.Combine(List.Skip(segs, 4), "/"), ctl, Text.Middle(k, pos + 6)}, "|"),
+    SidRef = (s as text) as text => let segs = Text.Split(s, "|"), plug = Seg(segs, 1), ctl = Seg(segs, 2) in RefOf(if useControl and ctl <> "" then ctl else plug),
+    KeyRef = (k as text) as text => let segs = Text.Split(k, "|") in if List.Count(segs) < 2 then "" else
+        let plug = segs{1}, ref = Seg(segs, 2), ctl = if ref <> plug then ref else "" in RefOf(if useControl and ctl <> "" then ctl else plug),
+    IdRef = (p as text) as text => if not Text.StartsWith(p, kind & "-") then "" else
+        let a = Text.PositionOf(p, "-"), b = Text.PositionOf(p, "-", Occurrence.Last) in if b > a then Text.Middle(p, a + 1, b - a - 1) else "",
+    M1 = Table.AddColumn(Manual, "_State", each _),
+    M2 = Table.AddColumn(M1, "_pid", each fxAsciiUpper(fxSafeText([#"POAM ID"])), type text),
+    M3 = Table.AddColumn(M2, "_sidS", each fxSafeText([StableIdentity]), type text),
+    M4 = Table.AddColumn(M3, "_key", each let pk = fxSafeText([POAMRowKey]), mk = fxSafeText([ManualStateKey]) in if pk <> "" then pk else mk, type text),
+    Active = Table.SelectRows(M4, each [_pid] <> "" or [_sidS] <> "" or [_key] <> ""),
+    M5 = Table.AddColumn(Active, "_sid", each if [_sidS] <> "" then [_sidS] else if [_key] <> "" then KeyIdentity([_key]) else "", type text),
+    M6 = Table.AddColumn(M5, "_modern", each [_sidS] <> "" or Text.StartsWith([_pid], "VUL-") or Text.StartsWith([_pid], "COMP-") or Text.StartsWith([_pid], "APP-"), type logical),
+    M7 = Table.AddColumn(M6, "_hs", each HostSig([#"Host (IP)"]), type list),
+    M8 = Table.AddColumn(M7, "_fhKey", each let fk = fxSafeText([FindingKey]) in if [_modern] or [_key] = "" or fk = "" or List.IsEmpty([_hs]) then "" else fk & Sep & Text.Combine([_hs], ";"), type text),
+    M9 = Table.AddColumn(M8, "_ref", each let r1 = if [_sid] <> "" then SidRef([_sid]) else "", r2 = if r1 <> "" then r1 else if [_key] <> "" then KeyRef([_key]) else "" in if r2 <> "" then r2 else IdRef([_pid]), type text),
+    Slim0 = Table.SelectColumns(Current, {"POAM ID", "POAMRowKey", "FindingKey", "Host (IP)", "StableIdentity", "Plugin ID", "Control Reference", "_DupId"}, MissingField.UseNull),
+    Slim1 = Table.AddColumn(Slim0, "_pk", each fxSafeText([POAMRowKey]), type text),
+    Slim2 = Table.AddColumn(Slim1, "_id", each fxAsciiUpper(fxSafeText([#"POAM ID"])), type text),
+    Slim3 = Table.AddColumn(Slim2, "_sidT", each fxSafeText([StableIdentity]), type text),
+    Slim4 = Table.AddColumn(Slim3, "_hosts", each HostSig([#"Host (IP)"]), type list),
+    Slim5 = Table.AddColumn(Slim4, "_fh", each fxSafeText([FindingKey]) & Sep & Text.Combine([_hosts], ";"), type text),
+    Slim6 = Table.AddColumn(Slim5, "_refT", each RefOf(if useControl and fxSafeText([#"Control Reference"]) <> "" then [#"Control Reference"] else [#"Plugin ID"]), type text),
+    Slim = Table.Buffer(Table.SelectColumns(Slim6, {"_pk", "_id", "_sidT", "_hosts", "_fh", "_refT", "_DupId"})),
+    DupPks = List.Buffer(Table.SelectRows(Slim, each [_DupId] = true)[_pk]),
+    J1 = Table.NestedJoin(M9, {"_pid"}, Table.SelectRows(Slim, each [_id] <> ""), {"_id"}, "_ById", JoinKind.LeftOuter),
+    J2 = Table.NestedJoin(J1, {"_sid"}, Slim, {"_sidT"}, "_BySid", JoinKind.LeftOuter),
+    J3 = Table.NestedJoin(J2, {"_key"}, Slim, {"_pk"}, "_ByKey", JoinKind.LeftOuter),
+    J4 = Table.NestedJoin(J3, {"_fhKey"}, Slim, {"_fh"}, "_ByFH", JoinKind.LeftOuter),
+    J5 = Table.NestedJoin(J4, {"_ref"}, Table.SelectRows(Slim, each [_refT] <> ""), {"_refT"}, "_ByRef", JoinKind.LeftOuter),
+    Pk = (t as table) as list => List.Distinct(Table.Column(t, "_pk")),
+    Pick = (r as record) as record =>
+        let
+            sid = r[_sid],
+            sId = if r[_pid] <> "" then Pk(r[_ById]) else {},
+            sSid = if sid <> "" then Pk(r[_BySid]) else {},
+            sKey = if r[_key] <> "" then Pk(r[_ByKey]) else {},
+            sLeg = if r[_fhKey] <> "" then Pk(r[_ByFH]) else {},
+            hasExact = not List.IsEmpty(sKey),
+            d0 =
+                if sid <> "" and List.Count(sSid) > 1 then [K = "C", T = sSid]
+                else if sid <> "" and List.Count(sSid) = 1 then
+                    (let t = sSid{0}, others = List.RemoveItems(List.Distinct(sId & sKey), {t}) in
+                        if List.IsEmpty(others) then [K = "A", T = {t}] else [K = "C", T = {t} & others])
+                else if sid <> "" and not List.IsEmpty(sId) then [K = "C", T = sId]
+                else if sid <> "" and r[_sidS] <> "" and not List.IsEmpty(sKey) then [K = "C", T = sKey]
+                else if sid = "" and not List.IsEmpty(sId) then
+                    (if List.IsEmpty(sKey) then [K = "M", T = sId]
+                     else if List.Count(sId) = 1 and sKey = sId then [K = "A", T = sId]
+                     else [K = "C", T = List.Distinct(sId & sKey)])
+                else if hasExact then (if List.Count(sKey) = 1 then [K = "A", T = sKey] else [K = "C", T = sKey])
+                else if not List.IsEmpty(sLeg) then (if List.Count(sLeg) = 1 then [K = "L", T = sLeg] else [K = "C", T = sLeg])
+                else [K = "", T = {}],
+            d1 = if (d0[K] = "A" or d0[K] = "L") and List.Contains(DupPks, d0[T]{0}) then [K = "C", T = d0[T]] else d0,
+            seen = if d1[K] <> "" or r[_ref] = "" then {} else
+                List.Distinct(Table.SelectRows(r[_ByRef], each List.IsEmpty(r[_hs]) or List.ContainsAny([_hosts], r[_hs]))[_pk])
+        in
+            if d1[K] = "" and not List.IsEmpty(seen) then [K = "S", T = seen] else d1,
+    Decided = Table.ExpandRecordColumn(Table.AddColumn(J5, "_D", each Pick(_)), "_D", {"K", "T"}),
+    Output = if Table.IsEmpty(Active) then #table({"Target", "ManualStateRow", "ManualStateLink", "Chosen", "ManualStateNotes"}, {})
+        else fxManualDecisionsToTargets(Decided)
+in
+    Output''',
+    'fxResolveBaselineMatches': '''(Current as table, Manual as table, OpenChecks as table) as table =>
+let
+    // a27a (D1/B4): a Manual State row attaches to this scan's passing check with the same family|plugin|control
+    // (stored identity, else its key) when that check fails nowhere in this scan. Several rows -> conflict.
+    CK3 = (s as text) as text => Text.Combine(List.FirstN(Text.Split(s, "|") & {"", "", ""}, 3), "|"),
+    KeyCK = (k as text) as text => let segs = Text.Split(k, "|") in if List.Count(segs) < 3 then "" else Text.Combine({segs{0}, segs{1}, if segs{2} <> segs{1} then segs{2} else ""}, "|"),
+    M1 = Table.AddColumn(Manual, "_State", each _),
+    M2 = Table.AddColumn(M1, "_pid", each fxAsciiUpper(fxSafeText([#"POAM ID"])), type text),
+    M3 = Table.AddColumn(M2, "_sidS", each fxSafeText([StableIdentity]), type text),
+    M4 = Table.AddColumn(M3, "_key", each let pk = fxSafeText([POAMRowKey]), mk = fxSafeText([ManualStateKey]) in if pk <> "" then pk else mk, type text),
+    Active = Table.SelectRows(M4, each [_pid] <> "" or [_sidS] <> "" or [_key] <> ""),
+    M5 = Table.AddColumn(Active, "_ck", each if [_sidS] <> "" then CK3([_sidS]) else if [_key] <> "" then KeyCK([_key]) else "", type text),
+    M6 = Table.SelectRows(M5, each [_ck] <> ""),
+    NotOpen = Table.NestedJoin(M6, {"_ck"}, OpenChecks, {"_CheckKey"}, "_Open", JoinKind.LeftAnti),
+    Cur = Table.SelectRows(Current, each [_HasCurrent] = true),
+    Slim = Table.Buffer(Table.SelectColumns(Table.AddColumn(Cur, "_ckT", each Text.BeforeDelimiter(fxSafeText([FindingKey]), "|") & "|" & fxSafeText([#"Plugin ID"]) & "|" & fxSafeText([#"Control Reference"]), type text), {"_BaselineKey", "_ckT"})),
+    J = Table.NestedJoin(NotOpen, {"_ck"}, Slim, {"_ckT"}, "_ByCk", JoinKind.Inner),
+    Decided = Table.AddColumn(Table.AddColumn(J, "T", each List.Distinct(Table.Column([_ByCk], "_BaselineKey")), type list), "K", each if List.Count([T]) = 1 then "A" else "C", type text),
+    Output = if Table.IsEmpty(Active) then #table({"Target", "ManualStateRow", "ManualStateLink", "Chosen", "ManualStateNotes"}, {})
+        else fxManualDecisionsToTargets(Decided)
+in
+    Output''',
+    'fxOverlayManualState': '''(Current as table, Matches as table) as table =>
+let
+    // a27a: column-wise, no record round trip; carries operator fields from the applied Manual State row and
+    // writes the hidden ManualStateRow / ManualStateLink / ManualStateNotes columns (B3).
+    Names = Table.ColumnNames(Current),
+    Ordered = Table.AddIndexColumn(Current, "_OverlayOrd", 0, 1, Int64.Type),
+    Joined = Table.Buffer(Table.Sort(Table.NestedJoin(Ordered, {"POAMRowKey"}, Matches, {"Target"}, "_Match", JoinKind.LeftOuter), {{"_OverlayOrd", Order.Ascending}})),
+    MRec = List.Buffer(List.Transform(Table.Column(Joined, "_Match"), each if Table.IsEmpty(_) then null else _{0})),
+    MCol = List.Buffer(List.Transform(MRec, each if _ = null then null else _[Chosen])),
+    CarryFields = {"AssignedTo", "Justification", "Milestones and Updates", "Admin Comments/Evidence", "ActualCompletionDate", "TargetCompletion", "LastModified"},
+    Column = (name as text) as list =>
+        let cur = Table.Column(Joined, name)
+        in if List.Contains(CarryFields, name)
+            then List.Transform(List.Zip({MCol, cur}), each let m = _{0}, v = if m = null then null else Record.FieldOrDefault(m, name, null) in if fxSafeText(v) <> "" then v else _{1})
+            else cur,
+    ManualStatus = List.Transform(MCol, each if _ = null then "" else fxAsciiUpper(fxSafeText(Record.FieldOrDefault(_, "Status", "")))),
+    ClosureDate = List.Transform(MCol, each if _ = null then null else Record.FieldOrDefault(_, "ClosureDate", null)),
+    RowCol = List.Transform(MRec, each if _ = null then null else _[ManualStateRow]),
+    LinkCol = List.Transform(MRec, each if _ = null then null else _[ManualStateLink]),
+    NotesCol = List.Transform(MRec, each if _ = null then null else _[ManualStateNotes]),
+    Output = if Table.IsEmpty(Matches) then Current
+        else Table.FromColumns(List.Transform(Names, Column) & {ManualStatus, ClosureDate, RowCol, LinkCol, NotesCol},
+                               Names & {"_ManualStatus", "_ClosureDate", "ManualStateRow", "ManualStateLink", "ManualStateNotes"})
+in
+    Output''',
+    'fxBaselineClosure': '''(Current as table, Matches as table, runDate as date) as table =>
+let
+    // a27a (B4): scanner state stays (Status Closed, Justification PASSED); ClosureCheck says whether the applied
+    // operator closure is valid ("Closure verified") or not ("Rejected: <reasons>"); closure evidence is carried.
+    Ordered = Table.AddIndexColumn(Current, "_BaseOrd", 0, 1, Int64.Type),
+    Joined = Table.Sort(Table.NestedJoin(Ordered, {"_BaselineKey"}, Matches, {"Target"}, "_Match", JoinKind.LeftOuter), {{"_BaseOrd", Order.Ascending}}),
+    WithMR = Table.AddColumn(Joined, "_MR", each if Table.IsEmpty([_Match]) then null else [_Match]{0}),
+    WithM = Table.AddColumn(WithMR, "_M", each if [_MR] = null then null else [_MR][Chosen]),
+    WithClosed = Table.AddColumn(WithM, "_Closed", each [_M] <> null and Text.StartsWith(fxAsciiUpper(fxSafeText(Record.FieldOrDefault([_M], "Status", ""))), "CLOSED"), type logical),
+    WithAdmin = Table.AddColumn(WithClosed, "_Admin", each if [_Closed] and fxSafeText(Record.FieldOrDefault([_M], "Admin Comments/Evidence", "")) <> "" then Record.FieldOrDefault([_M], "Admin Comments/Evidence", "") else [#"Admin Comments/Evidence"]),
+    WithCheck = Table.AddColumn(WithAdmin, "_Check", each if not [_Closed] then "" else
+        let reasons = fxClosureReasons(true, Record.FieldOrDefault([_M], "Justification", null), [_Admin], Record.FieldOrDefault([_M], "ClosureDate", null), runDate)
+        in if List.IsEmpty(reasons) then "Closure verified" else "Rejected: " & Text.Combine(reasons, "; "), type text),
+    WithRow = Table.AddColumn(WithCheck, "_MSRowOut", each if [_MR] = null then null else [_MR][ManualStateRow]),
+    WithLink = Table.AddColumn(WithRow, "_MSLinkOut", each if [_MR] = null then null else [_MR][ManualStateLink]),
+    WithNotes = Table.AddColumn(WithLink, "_MSNotesOut", each if [_MR] = null then null else [_MR][ManualStateNotes]),
+    Removed = Table.RemoveColumns(WithNotes, {"_Match", "_MR", "_M", "_Closed", "_BaseOrd", "Admin Comments/Evidence", "ClosureCheck", "ManualStateRow", "ManualStateLink", "ManualStateNotes"}, MissingField.Ignore),
+    Renamed = Table.RenameColumns(Removed, {{"_Admin", "Admin Comments/Evidence"}, {"_Check", "ClosureCheck"}, {"_MSRowOut", "ManualStateRow"}, {"_MSLinkOut", "ManualStateLink"}, {"_MSNotesOut", "ManualStateNotes"}})
+in
+    Renamed''',
+}
+_A27A_M['fxAssignPOAMIds'] = _A27A_M['fxAssignPOAMIds'].replace('DUP_FLAG', A27A_DUP_FLAG)
+
+
+def _a27a_sub(q: Dict[str, str], name: str, old: str, new: str, count: int = 1) -> None:
+    body = q.get(name, '')
+    n = body.count(old)
+    if n != count:
+        raise RuntimeError(f'a27a: M anchor count {n} != {count} in {name}: {old[:100]!r}')
+    q[name] = body.replace(old, new)
+
+
+_a27a_prev_build_pq_queries = build_pq_queries
+
+
+def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
+    q = dict(_a27a_prev_build_pq_queries(input_dir, baseline_book))
+    # Functions replaced or added (the query order keeps a26c's; new functions follow fxBaselineClosureVerified's slot).
+    for name in ('fxPOAMIdCode', 'fxAssignPOAMIds', 'fxResolveManualMatches', 'fxOverlayManualState'):
+        if name not in q:
+            raise RuntimeError(f'a27a: {name} missing from the a26c query set')
+        q[name] = _A27A_M[name]
+    # fxBaselineIdentity: culture-free (en-US) upper case, the Unicode upper case Python's str.upper gives (R2 m3).
+    _a27a_sub(q, 'fxBaselineIdentity', 'if c <> "" then "CTRL|" & Text.Upper(c) & "|PLUGIN|" & Text.Upper(p)',
+              'if c <> "" then "CTRL|" & Text.Upper(c, "en-US") & "|PLUGIN|" & Text.Upper(p, "en-US")')
+    # fxPOAMIdRef: culture-free upper case (R2 m3).
+    _a27a_sub(q, 'fxPOAMIdRef', 'joined = Text.Start(Text.Upper(Text.Combine(parts, "_")), 40)',
+              'joined = Text.Start(fxAsciiUpper(Text.Combine(parts, "_")), 40)')
+    # fxPOAMLifecycle: no Reopened (D6); ASCII upper case.
+    life = 'fxPOAMLifecycle'
+    _a27a_sub(q, life, '{"_ManualStatus", "_ClosureDate", "_FirstObserved", "_LastObserved", "_Reopened", "Justification", "Admin Comments/Evidence"}',
+              '{"_ManualStatus", "_ClosureDate", "_FirstObserved", "_LastObserved", "Justification", "Admin Comments/Evidence"}')
+    _a27a_sub(q, life, 'ms = Text.Upper(fxSafeText(r[_ManualStatus])),', 'ms = fxAsciiUpper(fxSafeText(r[_ManualStatus])),')
+    _a27a_sub(q, life, 'just = if isCompliance then Text.Upper(fxSafeText(r[Justification])) else "",',
+              'just = if isCompliance then fxAsciiUpper(fxSafeText(r[Justification])) else "",')
+    _a27a_sub(q, life, 'computed = if r[_Reopened] = true then "Reopened"\n                else if firstObs <> null and firstObs <> "" and firstObs >= NewCutoff then "New" else "Open",',
+              'computed = if firstObs <> null and firstObs <> "" and firstObs >= NewCutoff then "New" else "Open",')
+    # qry_ManualState: the row position (_MSRow) and the content fingerprint (_MSFp), from the raw cells.
+    _a27a_sub(q, 'qry_ManualState', '    AddKey = Table.AddColumn(Ensured, ',
+              '    RawLen = (v as any) as number => if v = null then 0 else Text.Length(Text.From(v)),\n'
+              '    Indexed = Table.AddIndexColumn(Ensured, "_MSRow", 1, 1, Int64.Type),\n'
+              '    Fingerprinted = Table.AddColumn(Indexed, "_MSFp", each let p = [#"POAM ID"], pl = RawLen(p) in Text.Combine(List.Transform({pl, RawLen([StableIdentity]), RawLen([POAMRowKey]), RawLen([ManualStateKey]), RawLen([FindingKey]), RawLen([#"Host (IP)"])}, Text.From), ".") & "." & (if pl > 0 and pl <= 40 then Text.From(p) else ""), type text),\n'
+              '    AddKey = Table.AddColumn(Fingerprinted, ')
+    # Vulnerability POAM: buffer the table both the matcher and the overlay read (R4 F1).
+    vq = 'qry_VulnerabilityPOAM'
+    _a27a_sub(q, vq, '    RenamedCarry = fxAssignPOAMIds(RenamedCarryNoId, "VUL", false),\n    ManualMatches = fxResolveManualMatches(RenamedCarry,qry_ManualState),\n',
+              '    RenamedCarry = Table.Buffer(fxAssignPOAMIds(RenamedCarryNoId, "VUL", false)),\n    ManualMatches = fxResolveManualMatches(RenamedCarry,qry_ManualState,"VUL"),\n')
+    # Compliance POAM: buffer; no Baseline Seed / Reopened step (D6).
+    cq = 'qry_CompliancePOAM'
+    _a27a_sub(q, cq, '    Grouped = fxAssignPOAMIds(GroupedNoId, "COMP", true),\n', '    Grouped = Table.Buffer(fxAssignPOAMIds(GroupedNoId, "COMP", true)),\n')
+    _a27a_sub(q, cq, 'ManualDistinct0 = fxResolveManualMatches(Grouped,ManualState0),', 'ManualDistinct0 = fxResolveManualMatches(Grouped,ManualState0,"COMP"),')
+    body = q[cq]
+    start = body.index('    SeedIds = Table.Buffer(')
+    end = body.index('    Params0 = qry_Parameters,\n')
+    if body.count('    SeedIds = Table.Buffer(') != 1 or not (start < end) or 'WithReopen = ' not in body[start:end]:
+        raise RuntimeError('a27a: Compliance POAM Reopened block not found once')
+    q[cq] = body[:start] + body[end:]
+    _a27a_sub(q, cq, 'Lifecycle = fxPOAMLifecycle(WithReopen, true,', 'Lifecycle = fxPOAMLifecycle(Resolved, true,')
+    # Application POAM: buffer.
+    aq = 'qry_ApplicationPOAM'
+    _a27a_sub(q, aq, '    Grouped = fxAssignPOAMIds(GroupedNoId, "APP", false),\n', '    Grouped = Table.Buffer(fxAssignPOAMIds(GroupedNoId, "APP", false)),\n')
+    _a27a_sub(q, aq, 'ManualMatches = fxResolveManualMatches(Grouped,ManualState0),', 'ManualMatches = fxResolveManualMatches(Grouped,ManualState0,"APP"),')
+    # Compliance Baseline: attach on the merged rows from this scan; ClosureCheck from this month's Manual State only.
+    bq = 'qry_ComplianceBaseline'
+    body = q[bq]
+    a = body.index('    BaseManual = fxResolveManualMatches(CurrentColumns0,qry_ManualState),\n')
+    b = body.index('    Seed0 = try qry_BaselineSeed')
+    if body.count('    BaseManual = fxResolveManualMatches(') != 1 or 'fxBaselineClosureVerified(' not in body[a:b]:
+        raise RuntimeError('a27a: Baseline BaseManual block not found once')
+    q[bq] = body[:a] + '    CurrentColumns = Table.AddColumn(CurrentColumns0, "ClosureCheck", each "", type text),\n' + body[b:]
+    old_active = ('    ActiveCompIds = Table.Buffer(Table.Distinct(Table.SelectColumns(Table.AddColumn(Table.SelectRows(Src, each fxSafeText(fxRecordFieldOrDefault(_,"ExpectedRoute",""))="Compliance POAM" and fxSafeText(fxRecordFieldOrDefault(_,"Status",""))<>"Closed"), "_BaselineIdentity", each fxBaselineIdentity([#"Control Reference"],[#"Plugin ID"],[FindingKey],[#"Compliance Title"],[#"Host (IP)"]), type text), {"_BaselineIdentity"}))),\n')
+    new_active = ('    ActiveComp = Table.Buffer(Table.Distinct(Table.SelectColumns(Table.AddColumn(Table.AddColumn(Table.SelectRows(Src, each fxSafeText(fxRecordFieldOrDefault(_,"ExpectedRoute",""))="Compliance POAM" and fxSafeText(fxRecordFieldOrDefault(_,"Status",""))<>"Closed"), "_BaselineIdentity", each fxBaselineIdentity([#"Control Reference"],[#"Plugin ID"],[FindingKey],[#"Compliance Title"],[#"Host (IP)"]), type text), "_CheckKey", each Text.BeforeDelimiter(fxSafeText([FindingKey]), "|") & "|" & fxSafeText([#"Plugin ID"]) & "|" & fxSafeText([#"Control Reference"]), type text), {"_BaselineIdentity", "_CheckKey"}))),\n'
+                  '    ActiveCompIds = Table.Distinct(Table.SelectColumns(ActiveComp, {"_BaselineIdentity"})),\n'
+                  '    OpenChecks = Table.Buffer(Table.Distinct(Table.SelectColumns(ActiveComp, {"_CheckKey"}))),\n')
+    _a27a_sub(q, bq, old_active, new_active)
+    _a27a_sub(q, bq, '{"ClosureCheck", each CurrentFirstText(_,"ClosureCheck"), type text},',
+              '{"ClosureCheck", each "", type text},{"_HasCurrent", each List.AnyTrue([_ScannerCurrent]), type logical},')
+    out_re = re.search(r'    Output = Table\.SelectColumns\(Grouped,\{[^}]*\},MissingField\.UseNull\)', q[bq])
+    if not out_re or q[bq].count('    Output = Table.SelectColumns(Grouped,') != 1:
+        raise RuntimeError('a27a: Baseline Output not found once')
+    q[bq] = (q[bq][:out_re.start()]
+             + '    GroupedB = Table.Buffer(Grouped),\n'
+             '    BaseRunDate = Date.From(DateTime.LocalNow()),\n'
+             '    BaseMatches = fxResolveBaselineMatches(GroupedB, qry_ManualState, OpenChecks),\n'
+             '    Attached = if Table.IsEmpty(BaseMatches) then GroupedB else fxBaselineClosure(GroupedB, Table.Buffer(BaseMatches), BaseRunDate),\n'
+             f'    Output = Table.SelectColumns(Attached,{_a26c_m_list(BASELINE_HEADERS)},MissingField.UseNull)'
+             + q[bq][out_re.end():])
+    # Query set: fxBaselineClosureVerified is retired; the new functions take its slot (before qry_NeedsClassification).
+    out: Dict[str, str] = {}
+    for name, body in q.items():
+        if name == 'fxBaselineClosureVerified':
+            for fname in ('fxClosureReasons', 'fxManualDecisionsToTargets', 'fxResolveBaselineMatches', 'fxBaselineClosure'):
+                out[fname] = _A27A_M[fname]
+            continue
+        out[name] = body
+    for fname in ('fxClosureReasons', 'fxManualDecisionsToTargets', 'fxResolveBaselineMatches', 'fxBaselineClosure'):
+        if fname not in out:
+            raise RuntimeError(f'a27a: {fname} was not placed')
+    defects = [f'{name}: {err}' for name, body in out.items() for err in _m_balance_errors(body)]
+    if defects:
+        raise RuntimeError('a27a: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))
+    return out
+
+
+def _a26c_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
+    """a27a: replaces a26c's checks (fixed IDs, no Reopened, identity-checked matching, MatchStatus from PQ)."""
+    checks: Dict[str, Any] = {}
+    poams = ('qry_VulnerabilityPOAM', 'qry_CompliancePOAM', 'qry_ApplicationPOAM')
+    code = q.get('fxPOAMIdCode', '')
+    checks['poam_ids_fixed_8_characters'] = (
+        all('Table.Buffer(fxAssignPOAMIds(' in q.get(n, '') for n in poams)
+        and all(q.get(n, '').index('fxAssignPOAMIds(') < q.get(n, '').index('fxResolveManualMatches(') for n in poams)
+        and 'Character.ToNumber' not in code and 'TextEncoding.Unicode' in code and str(A27A_HASH_PRIME) in code
+        and '{7, 6, 5, 4, 3, 2, 1, 0}' in code and 'Resolve7' not in q.get('fxAssignPOAMIds', '')
+        and 'Table.Buffer(WithId)' in q.get('fxAssignPOAMIds', '') and poam_id_code('') == '0' * A27A_CODE_LEN)
+    checks['poam_lifecycle_both_lanes'] = all('fxPOAMLifecycle(' in q.get(n, '') for n in poams) and 'NewWindowDays' in q.get('fxNewWindowDays', '')
+    checks['no_reopened_status'] = (A26C_STATUS_REOPENED not in STATUS_VALUES and 'Reopened' not in LIFECYCLE_VALUES
+                                    and 'Reopened' not in COLOR and 'REOPENED' not in _PAINT_VALUE_COLORS
+                                    and not any('Reopened' in b for b in q.values())
+                                    and 'Reopened' not in _DROPDOWN_LISTS['Status'])
+    checks['compliance_poam_status_never_from_seed'] = 'qry_BaselineSeed' not in q.get('qry_CompliancePOAM', '')
+    checks['baseline_seed_antijoin_dev_only'] = 'JoinKind.LeftAnti' in q.get('qry_ComplianceBaseline', '') and 'ActiveCompIds' in q.get('qry_ComplianceBaseline', '')
+    ms = q.get('qry_ManualState', '')
+    checks['manual_state_reads_operator_columns_only'] = ('Table.SelectColumns(Source, ' + _a26c_m_list(MANUAL_STATE_HEADERS)) in ms
+    checks['manual_state_formula_columns_never_read'] = not any(c in body for body in q.values() for c in A26C_MANUAL_FORMULA_HEADERS)
+    checks['manual_state_has_identity_and_closure_date'] = ('StableIdentity' in MANUAL_STATE_HEADERS and 'ClosureDate' in MANUAL_STATE_HEADERS
+                                                            and '_MSRow' in ms and '_MSFp' in ms)
+    checks['overlay_column_wise'] = all('Table.ToRecords' not in q.get(n, '') and 'Table.FromRecords' not in q.get(n, '')
+                                        for n in ('fxOverlayManualState', 'fxResolveManualMatches', 'fxResolveBaselineMatches', 'fxManualDecisionsToTargets'))
+    rm = q.get('fxResolveManualMatches', '')
+    checks['manual_state_identity_checked_no_legacy_for_modern'] = ('_sidS' in rm and '_modern' in rm and 'if [_modern] or' in rm and '"M"' in rm)
+    f = a26c_manual_state_formulas()['MatchStatus']
+    checks['matchstatus_reads_power_query_result'] = ('[ManualStateRow]' in f and '[ManualStateNotes]' in f
+                                                      and 'EXACT(tblVulnerabilityPOAM[POAM ID]' not in f)
+    checks['outputs_carry_manual_state_links'] = all(h in hdrs for hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS, BASELINE_HEADERS) for h in A27A_HIDDEN)
+    checks['baseline_closure_validated'] = 'fxClosureReasons(' in q.get('fxBaselineClosure', '') and 'fxResolveBaselineMatches(' in q.get('qry_ComplianceBaseline', '')
+    f1_bodies = ('fxPOAMIdCode', 'fxPOAMIdRef', 'fxAssignPOAMIds', 'fxBaselineIdentity', 'fxPOAMLifecycle', 'fxClosureReasons',
+                 'fxManualDecisionsToTargets', 'fxResolveManualMatches', 'fxResolveBaselineMatches', 'fxOverlayManualState', 'fxBaselineClosure')
+    # Every Text.Upper in F1's functions names its culture (or the function uses fxAsciiUpper).
+    checks['a27a_upper_case_culture_free'] = all(q.get(n, '').count('Text.Upper(') == q.get(n, '').count(', "en-US")') for n in f1_bodies)
+    import inspect as _inspect
+    checks['com_reapplies_manual_state_formulas'] = '_a26c_post_load_formulas_com(wb, mark)' in _inspect.getsource(_excel_com_embed_inline)
+    checks['query_loaded_sheets_have_no_dropdowns'] = '_a27a_input_note_com(rng)' in _inspect.getsource(_apply_table_doctrine_com)
+    return checks

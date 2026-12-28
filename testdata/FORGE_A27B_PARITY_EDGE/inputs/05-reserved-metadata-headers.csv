@@ -1,0 +1,2 @@
+SourceFile,ImportStatus,SourceRow,__a26b_merge_Plugin Output,Scanner,Plugin ID,Plugin Name,Severity,Host,IP Address,Plugin Output,Solution,First Observed
+STIG_benchmark_export.csv,ERROR,999,temp column value,Tenable.sc,270501,Synthetic plugin 270501,High,res-a.example.test,192.0.2.51,reserved headers kept as data,Apply synthetic update,2026-11-02

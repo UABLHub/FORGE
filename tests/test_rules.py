@@ -74,7 +74,7 @@ def run_build(tmp_path, comp_rows=(), vuln_rows=()):
         write_csv(inp / "vuln.csv", VULN_HEADERS, vuln_rows)
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
                         "--run-id", "T01", "--environment", "TEST", "--static-only"],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     xlsx = static_workbook(out)
     wb = openpyxl.load_workbook(xlsx, read_only=True, data_only=True)
@@ -186,7 +186,7 @@ def run_sc_build(tmp_path, rows):
     write_csv(inp / "acas_export.csv", SC_HEADERS, rows)
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
                         "--run-id", "T01", "--environment", "TEST", "--static-only"],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     wb = openpyxl.load_workbook(static_workbook(out), read_only=True, data_only=True)
     res = {}
@@ -389,7 +389,7 @@ def test_manual_state_upgrade_in_static_prebake(tmp_path):
     write_csv(inp / "compliance.csv", COMP_HEADERS, [raw])
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
                         "--baseline-book", str(baseline), "--run-id", "UPGRADE", "--environment", "TEST",
-                        "--static-only"], capture_output=True, text=True, timeout=600)
+                        "--static-only"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     wb = openpyxl.load_workbook(static_workbook(out), read_only=True, data_only=True)
     def first(sheet):

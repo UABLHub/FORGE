@@ -1,0 +1,2 @@
+Scanner,Plugin ID,Plugin Name,Severity,Host,IP Address,Plugin Output,Solution,First Observed
+Tenable.sc,270601,Synthetic plugin 270601,High,fffd.example.test,192.0.2.61,café � already replaced upstream,Apply synthetic update,2026-11-02

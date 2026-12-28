@@ -1,4 +1,7 @@
-"""a26c: lifecycle Status, scan-verified closure (D1), Reopened parity (H7), Manual State view (D2b).
+"""a26c: lifecycle Status, scan-verified closure (D1), Manual State view (D2b).
+
+a27a (RC2 F1): Reopened is gone (D6), matching and MatchStatus follow D5/B3 (tests in test_a27a_*.py); the
+cases below that encoded RC1-only behaviour were updated or moved, each marked "a27a:".
 
 Each rule is checked in the Python lane and in an emulated-M port of the generated M (anchor-checked),
 plus one static end-to-end build that carries Manual State from a companion book.
@@ -35,7 +38,8 @@ def m_lifecycle(r, is_comp, run_date, window):
            'if isCompliance and (just = "" or just = "PASSED") then "Justification missing or PASSED" else ""',
            'if admin = "" then "Admin Comments/Evidence missing" else ""',
            'if cdText = "" then "ClosureDate missing" else if cd = null then "ClosureDate is not a date" else if cd > runDate then "ClosureDate is in the future" else ""',
-           'computed = if r[_Reopened] = true then "Reopened"', 'firstObs >= NewCutoff then "New" else "Open"',
+           'computed = if firstObs <> null and firstObs <> "" and firstObs >= NewCutoff then "New" else "Open"',  # a27a: no Reopened (D6)
+           'ms = fxAsciiUpper(fxSafeText(r[_ManualStatus]))',
            'notConfirmed = valid and hasLast and lastObs > cd', 'else if ms = "IN PROGRESS" then "In Progress"',
            'else if ms = "OPEN" then "Open"', '"Rejected: " & Text.Combine(reasons, "; ")',
            'NewCutoff = Date.AddDays(runDate, -newWindowDays)', PENDING,
@@ -54,8 +58,7 @@ def m_lifecycle(r, is_comp, run_date, window):
         "ClosureDate is in the future" if cd > run_date else ""] if x]
     valid = close_req and not reasons
     first, last = r.get("_FirstObserved"), r.get("_LastObserved")
-    computed = ("Reopened" if r.get("_Reopened") is True else
-                "New" if first not in (None, "") and first >= run_date - dt.timedelta(days=window) else "Open")
+    computed = "New" if first not in (None, "") and first >= run_date - dt.timedelta(days=window) else "Open"
     has_last = last not in (None, "")
     not_conf = valid and has_last and last > cd
     status = ((("Closure not confirmed" if not_conf else PENDING)) if valid else computed if close_req else
@@ -72,7 +75,8 @@ CASES = [
     ("new on window edge", {"_FirstObserved": D(2026, 11, 23)}, False, "New", ""),
     ("open after window", {"_FirstObserved": D(2026, 11, 22)}, False, "Open", ""),
     ("open without date", {}, False, "Open", ""),
-    ("reopened beats new", {"_Reopened": True, "_FirstObserved": D(2026, 12, 20)}, True, "Reopened", ""),
+    # a27a (D6): RC1's "reopened beats new" case; a seed flag no longer changes the status.
+    ("seed flag is ignored", {"_Reopened": True, "_FirstObserved": D(2026, 12, 20)}, True, "New", ""),
     ("operator in progress", {"_ManualStatus": "IN PROGRESS", "_FirstObserved": D(2026, 12, 20)}, False, "In Progress", ""),
     ("operator open beats reopened", {"_ManualStatus": "OPEN", "_Reopened": True}, True, "Open", ""),
     ("legacy Open (New) is computed", {"_ManualStatus": "OPEN (NEW)", "_FirstObserved": D(2026, 1, 1)}, False, "Open", ""),
@@ -90,7 +94,7 @@ CASES = [
                                                 "_ClosureDate": D(2026, 12, 1)}, False, PENDING, "Pending verification \u2013 scan has no Last Observed"),
     ("rejected PASSED", {"_ManualStatus": "CLOSED", "Justification": "PASSED", "Admin Comments/Evidence": "x",
                          "_ClosureDate": D(2026, 12, 1), "_FirstObserved": D(2026, 1, 1)}, True, "Open", "Rejected: Justification missing or PASSED"),
-    ("rejected everything", {"_ManualStatus": "CLOSED", "_Reopened": True}, True, "Reopened",
+    ("rejected everything", {"_ManualStatus": "CLOSED", "_Reopened": True}, True, "Open",  # a27a (D6): was Reopened
      "Rejected: Justification missing or PASSED; Admin Comments/Evidence missing; ClosureDate missing"),
     ("rejected bad date", {"_ManualStatus": "CLOSED", "Admin Comments/Evidence": "x", "_ClosureDate": "soon",
                            "_FirstObserved": D(2026, 12, 27)}, False, "New", "Rejected: ClosureDate is not a date"),
@@ -126,36 +130,7 @@ def test_sla_pending_is_closed_others_by_due_date():
     anchor("fxPOAMLifecycle", f'fxSLAStatus([DueDate], if [Status] = "{PENDING}" then "Closed" else [Status])')
 
 
-# ------------------------------------------------------------------ Reopened (H7) in both lanes
-def m_baseline_seed_kept(norm, seed):
-    """Emulated qry_ComplianceBaseline seed anti-join on the open Compliance POAM identities."""
-    anchor("qry_ComplianceBaseline", 'ActiveCompIds = Table.Buffer(Table.Distinct(', '="Compliance POAM" and fxSafeText(fxRecordFieldOrDefault(_,"Status",""))<>"Closed"',
-           'JoinKind.LeftAnti', 'Combined = Table.Combine({Table.AddColumn(SeedColumns,')
-    anchor("fxBaselineIdentity", '"CTRL|" & Text.Upper(c) & "|PLUGIN|" & Text.Upper(p)', '"FINDING|" & f')
-    ident = lambda r: G.a26c_baseline_identity(r.get("Control Reference"), r.get("Plugin ID"), r.get("FindingKey"),
-                                               r.get("Compliance Title"), r.get("Host (IP)"))
-    active = {ident(r) for r in norm if r.get("ExpectedRoute") == "Compliance POAM" and m_safe(r.get("Status")) != "Closed"}
-    return [s for s in seed if ident(s) not in active]
-
-
-def test_reopened_seed_leaves_baseline_and_row_is_reopened_both_lanes():
-    norm = G.normalize_rows([comp("900011", "High", "FAILED", host="h1"), comp("900012", "Low", "PASSED", host="h1")], {}, {})
-    open_row = G.make_tables_lite(norm, [])["Compliance POAM"][0]
-    seed = {h: open_row.get(h, "") for h in G.BASELINE_HEADERS}
-    seed.update({"Status": "Closed", "Justification": "PASSED", "SourceRowCount": 1})
-    data = G.make_tables_lite(norm, [seed])
-    assert [r["Plugin ID"] for r in data["Compliance Baseline"]] == ["900012"]
-    assert m_baseline_seed_kept(norm, [seed]) == []
-    assert data["Compliance POAM"][0]["Status"] == "Reopened"
-    anchor("qry_CompliancePOAM", 'Table.AddColumn(qry_BaselineSeed, "_BaselineIdentity"', '"_Reopened", each not Table.IsEmpty([_Seed])',
-           'Lifecycle = fxPOAMLifecycle(WithReopen, true')
-    assert 'Name="tblBaselineSeed"' not in Q["qry_CompliancePOAM"] and "qry_ComplianceBaseline" not in Q["qry_CompliancePOAM"]
-    # A seed for a different check stays on the Baseline and is not Reopened.
-    other = dict(seed, **{"Control Reference": "V-1", "Plugin ID": "1"})
-    assert len(m_baseline_seed_kept(norm, [other])) == 1
-    assert any(r["Control Reference"] == "V-1" for r in G.make_tables_lite(norm, [other])["Compliance Baseline"])
-
-
+# a27a: the Reopened test moved to test_a27a_closure.py (D6: the seed row leaves the Baseline, status Open).
 def test_closure_verified_on_baseline_when_check_now_passes():
     failing = G.normalize_rows([comp("900021", "High", "FAILED", output="Result: FAILED", host="h1")], {}, {})[0]
     passing = G.normalize_rows([comp("900021", "Low", "PASSED", output="Result: PASSED", host="h1")], {}, {})
@@ -166,112 +141,15 @@ def test_closure_verified_on_baseline_when_check_now_passes():
     base = data["Compliance Baseline"][0]
     assert base["ClosureCheck"] == "Closure verified" and base["Admin Comments/Evidence"] == "Fixed by GPO"
     assert base["Status"] == "Closed" and base["Justification"] == "PASSED"
-    assert migrated[0]["POAMRowKey"] == base["POAMRowKey"]
-    anchor("fxBaselineClosureVerified", '"CLOSED"), type logical)', 'then "Closure verified" else ""')
-    anchor("qry_ComplianceBaseline", "BaseManual = fxResolveManualMatches(CurrentColumns0,qry_ManualState)",
-           '{"ClosureCheck", each CurrentFirstText(_,"ClosureCheck"), type text}',
+    # a27a (ChatGPT M02): a row applied to the Baseline keeps its own keys and COMP ID (RC1 rewrote them).
+    assert migrated[0]["POAMRowKey"] == failing["POAMRowKey"]
+    anchor("fxBaselineClosure", '"CLOSED")', 'then "Closure verified" else "Rejected: "')
+    anchor("qry_ComplianceBaseline", "BaseMatches = fxResolveBaselineMatches(GroupedB, qry_ManualState, OpenChecks)",
            '{"Admin Comments/Evidence", each CurrentFirstText(_,"Admin Comments/Evidence"), type text}')
 
 
-def test_manual_resolution_python_matches_old_reattach_rules():
-    """Per-table resolution keeps the A11 rules: exact first, unique finding+host fallback, ambiguity applies nothing."""
-    def cur(key, host, finding="Compliance|1"):
-        return {"POAMRowKey": key, "FindingKey": finding, "Host (IP)": host}
-    rows = [cur("new1", "HOST1"), cur("new2", "h2"), cur("new3", "h3"), cur("new4", "h3")]
-    manual = [{"POAMRowKey": "old1", "FindingKey": "Compliance|1", "Host (IP)": "host1"},
-              {"POAMRowKey": "new2", "FindingKey": "Compliance|1", "Host (IP)": "x"},
-              {"POAMRowKey": "old2", "FindingKey": "Compliance|1", "Host (IP)": "h2"},
-              {"POAMRowKey": "old3", "FindingKey": "Compliance|1", "Host (IP)": "h3"},
-              {"POAMRowKey": "", "ManualStateKey": "", "FindingKey": ""}]
-    assert G.a26c_resolve_manual(rows, manual) == {"new1": 0, "new2": 1}
-
-
-# ------------------------------------------------------------------ Manual State view (D2b) and migration counts
-def test_manual_state_formula_semantics_python_expectation():
-    data = {"Vulnerability POAM": [{"POAMRowKey": "K1", "FindingKey": "F1", "Host (IP)": "h1"}],
-            "Compliance POAM": [{"POAMRowKey": "K2", "FindingKey": "F2", "Host (IP)": "Host2 (10.0.0.2)"}],
-            "Application POAM": [], "Compliance Baseline": [{"POAMRowKey": "K3", "FindingKey": "F3", "Host (IP)": "h3", "ClosureCheck": "Closure verified"}]}
-    manual = [{"POAMRowKey": "K1"}, {"ManualStateKey": "K3"}, {"POAMRowKey": "old", "FindingKey": "F2", "Host (IP)": "HOST2 (10.0.0.2)"},
-              {"POAMRowKey": "gone", "FindingKey": "F9", "Host (IP)": "h9"}, {"POAMRowKey": "k1"}, {},
-              {"POAMRowKey": "K2"}, {"POAMRowKey": "K2"}]
-    rep = G.manual_state_match_report(manual, data)
-    assert rep["statuses"] == ["Matched", "Matched", "Matched by finding + host", "No longer detected", "No longer detected",
-                               "Duplicate key \u2013 not applied", "Duplicate key \u2013 not applied"]
-    assert rep["counts"]["reattached"] == 3 and rep["counts"]["No longer detected"] == 2
-    assert rep["closure_checks"] == {"Closure verified": 1}
-
-
-def test_manual_state_formulas_reference_operator_and_loaded_tables_only():
-    f = G.a26c_manual_state_formulas()
-    assert set(f) == {"MatchKey", "MatchStatus"}
-    for t in ("tblVulnerabilityPOAM", "tblCompliancePOAM", "tblApplicationPOAM", "tblComplianceBaseline"):
-        assert f"EXACT({t}[POAMRowKey],tblManualState[[#This Row],[MatchKey]])" in f["MatchStatus"]
-        assert f"({t}[Host (IP)]=tblManualState[[#This Row],[Host (IP)]])" in f["MatchStatus"]
-    assert "COUNTIF(" not in f["MatchStatus"]  # COUNTIF fails on keys longer than 255 characters
-    assert "INDIRECT" not in f["MatchStatus"]  # not volatile; COM re-applies after table re-creation
-    assert len(f["MatchStatus"]) < 8000
-    # Power Query never reads the formula columns, and reads operator columns explicitly.
-    for name, body in Q.items():
-        assert "MatchKey" not in body and "MatchStatus" not in body, name
-    anchor("qry_ManualState", "Ensured = Table.SelectColumns(Source, " + G._a26c_m_list(G.MANUAL_STATE_HEADERS) + ", MissingField.UseNull)")
-    assert G.MANUAL_STATE_HEADERS[-2:] == ["ClosureDate", "POAM ID"]
-    assert G.MANUAL_STATE_HEADERS[:15] == ["FindingKey", "POAMRowKey", "EvidenceVariantKeyList", "ManualStateKey", "Status",
-                                           "Justification", "AssignedTo", "Milestones and Updates", "Admin Comments/Evidence",
-                                           "ActualCompletionDate", "TargetCompletion", "LastModified", "ManualSource", "CapturedAt", "Host (IP)"]
-
-
-def test_com_reapplies_the_same_formulas_after_bindings():
-    import inspect
-    src = inspect.getsource(G._excel_com_embed_inline)
-    assert src.index("_a26c_post_load_formulas_com(wb, mark)") > src.index("mark('REFRESH_ALL_DONE')")
-    assert src.index("_a26c_post_load_formulas_com(wb, mark)") < src.index("FileFormat=51")  # before the _PROD.xlsx save
-
-    class Rng:
-        def __init__(self, log, addr):
-            self.log, self.addr = log, addr
-
-        def __setattr__(self, k, v):
-            if k in ("Formula", "Value"):
-                self.log.append((self.addr, k, v))
-            object.__setattr__(self, k, v)
-
-    class LC:
-        def __init__(self, log, name):
-            self.DataBodyRange = Rng(log, name)
-
-    class LO:
-        def __init__(self, log):
-            self.log = log
-
-        def ListColumns(self, name):
-            return LC(self.log, name)
-
-    class WS:
-        def __init__(self, log):
-            self.log = log
-
-        def ListObjects(self, name):
-            assert name == "tblManualState"
-            return LO(self.log)
-
-        def Range(self, addr):
-            return Rng(self.log, addr)
-
-    class WB:
-        def __init__(self, log):
-            self.ws = WS(log)
-
-        def Worksheets(self, name):
-            assert name == "Manual State"
-            return self.ws
-
-    log, marks = [], []
-    G._a26c_post_load_formulas_com(WB(log), lambda stage, **kw: marks.append(stage))
-    f = G.a26c_manual_state_formulas()
-    assert ("MatchKey", "Formula", f["MatchKey"]) in log and ("MatchStatus", "Formula", f["MatchStatus"]) in log
-    assert marks == ["A26C_MANUAL_STATE_FORMULAS_DONE"]
-    cells = G.a26c_manual_state_check_cells(len(G._a26c_layout_headers()) + 2)
-    assert all((vc, "Formula", fo) in log for _c, _l, vc, fo in cells if fo)
+# a27a: RC1's resolver, formula-semantics, formula-text and COM tests are superseded by D5/B3; their cases
+# moved to test_a27a_matching.py, test_a27a_formula_lo.py and test_a27a_ui.py.
 
 
 # ------------------------------------------------------------------ static end to end with a companion
@@ -319,7 +197,7 @@ def test_static_build_lifecycle_closures_and_manual_state(tmp_path):
     write_csv(inp / "vuln.csv", hdr, vrows)
     write_csv(inp / "comp.csv", COMP_HEADERS, crows)
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out), "--baseline-book", str(book),
-                        "--run-id", "A26C", "--environment", "TEST", "--static-only"], capture_output=True, text=True, timeout=600)
+                        "--run-id", "A26C", "--environment", "TEST", "--static-only"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     path = static_workbook(out)
     wb = openpyxl.load_workbook(path, data_only=False)
@@ -336,22 +214,22 @@ def test_static_build_lifecycle_closures_and_manual_state(tmp_path):
     assert (vp["300005"]["Status"], vp["300005"]["AssignedTo"]) == ("In Progress", "J. Smith")
     assert all(x["POAM ID"].startswith("VUL-" + p + "-") for p, x in vp.items())
     cp = {x["Plugin ID"]: x for x in sheet("Compliance POAM")}
-    assert cp["900031"]["Status"] == "Reopened"
+    assert cp["900031"]["Status"] == "Open"   # a27a (D6): was Reopened
     assert cp["900033"]["ClosureCheck"] == "Rejected: Justification missing or PASSED" and cp["900033"]["Status"] == "Open"
     base = {x["Plugin ID"]: x for x in sheet("Compliance Baseline")}
-    assert "900031" not in base  # reopened: left the Baseline
+    assert "900031" not in base  # fails again: the seed row left the Baseline (Dev content rule)
     assert base["900032"]["ClosureCheck"] == "Closure verified" and base["900032"]["Admin Comments/Evidence"] == "GPO fixed"
     # Manual State: the formula columns are real formulas in the FINAL workbook (after every load/save pass).
     ws = wb["Manual State"]
     hdr_ms = [c.value for c in ws[1]]
-    assert hdr_ms[:len(G.MANUAL_STATE_HEADERS) + 2] == G.MANUAL_STATE_HEADERS + ["MatchKey", "MatchStatus"]
+    assert hdr_ms[:len(G.MANUAL_STATE_HEADERS) + 3] == G.MANUAL_STATE_HEADERS + ["MatchKey", "MatchFingerprint", "MatchStatus"]  # a27a
     f = G.a26c_manual_state_formulas()
     for row in range(2, 2 + len(manual)):
-        for col in ("MatchKey", "MatchStatus"):
+        for col in ("MatchKey", "MatchFingerprint", "MatchStatus"):
             cell = ws.cell(row, hdr_ms.index(col) + 1)
             assert cell.data_type == "f" and cell.value == f[col]
     # (Operator text that starts with "=" is kept as text by W1's clear_and_write_sheet fix.)
-    assert "tblManualState" in ws.tables and ws.tables["tblManualState"].ref.startswith("A1:S")
+    assert "tblManualState" in ws.tables and ws.tables["tblManualState"].ref.startswith("A1:U")  # a27a: 18 operator + 3 formula columns
     assert wb["Manual State"].sheet_state == "visible"
     cfg = {x["Parameter"]: x["Value"] for x in sheet("Lite Config")}
     assert cfg["NewWindowDays"] == 35
@@ -378,92 +256,5 @@ def test_gate_compares_manual_state_match_status():
     assert any(c["check"].startswith("Manual State MatchStatus equals Python") and not c["pass"] for c in checks)
 
 
-# ------------------------------------------------------------------ POAM ID matching (survives plugin feed updates)
-def m_resolve(current, manual, use_ids=True):
-    """Emulated fxResolveManualMatches (joins): rank 2 POAM ID, 1 exact key, 0 FindingKey + host set."""
-    anchor("fxResolveManualMatches", 'J1 = Table.NestedJoin(M5, {"_pid"}, SlimId, {"_id"}, "_ById", JoinKind.LeftOuter)',
-           'J2 = Table.NestedJoin(J1, {"_key"}, Slim, {"_pk"}, "_ByKey", JoinKind.LeftOuter)',
-           'hasId = Table.RowCount(byId) = 1', 'matches = if hasId then byId else if hasExact then exact',
-           'Rank = if hasId then 2 else if hasExact then 1 else 0', 'top = List.Max([Rank])',
-           'mk = fxSafeText(fxRecordFieldOrDefault([_State],"ManualStateKey","")) in if pk <> "" then pk else mk')
-    anchor("qry_ManualState", 'fxSafeText(fxRecordFieldOrDefault(_, "POAMRowKey", "")) <> "" then fxSafeText(fxRecordFieldOrDefault(_, "POAMRowKey", "")) else fxSafeText(fxRecordFieldOrDefault(_, "FindingKey", ""))')
-    hs = lambda v: ";".join(sorted({t.strip().upper() for t in m_safe(v).split(";") if t.strip()}))
-    slim = [{"_pk": m_safe(r.get("POAMRowKey")), "_id": m_safe(r.get("POAM ID")) if use_ids else "",
-             "_fh": m_safe(r.get("FindingKey")) + "\n" + hs(r.get("Host (IP)"))} for r in current]
-    cands = []
-    for i, m in enumerate(manual):
-        msk = m_safe(m.get("ManualStateKey")) or m_safe(m.get("POAMRowKey")) or m_safe(m.get("FindingKey"))  # qry_ManualState
-        pid, key, fk, h = m_safe(m.get("POAM ID")), m_safe(m.get("POAMRowKey")) or msk, m_safe(m.get("FindingKey")), hs(m.get("Host (IP)"))
-        by_id = [s for s in slim if s["_id"] and s["_id"] == pid] if pid else []
-        exact = [s for s in slim if s["_pk"] == key] if key else []
-        if len(by_id) == 1:
-            matches, rank = by_id, 2
-        elif exact:
-            matches, rank = exact, 1
-        elif key and fk and h:
-            matches, rank = [s for s in slim if s["_fh"] == fk + "\n" + h], 0
-        else:
-            matches, rank = [], 0
-        if len(matches) == 1:
-            cands.append((matches[0]["_pk"], rank, i))
-    out = {}
-    for t in dict.fromkeys(c[0] for c in cands):
-        group = [c for c in cands if c[0] == t]
-        top = max(c[1] for c in group)
-        pref = [c for c in group if c[1] == top]
-        if len(pref) == 1:
-            out[t] = pref[0][2]
-    return out
-
-
-def test_manual_state_matches_poam_id_first_then_keys_both_lanes():
-    cur = [{"POAM ID": "VUL-1-AAA", "POAMRowKey": "new1", "FindingKey": "F1", "Host (IP)": "h1"},
-           {"POAM ID": "VUL-2-BBB", "POAMRowKey": "new2", "FindingKey": "F2", "Host (IP)": "h2"},
-           {"POAM ID": "VUL-3-CCC", "POAMRowKey": "new3", "FindingKey": "F3", "Host (IP)": "h3"},
-           {"POAM ID": "VUL-4-DDD", "POAMRowKey": "new4", "FindingKey": "F4", "Host (IP)": "h4"}]
-    manual = [{"POAM ID": "VUL-1-AAA", "POAMRowKey": "stale-after-plugin-update"},   # 0: POAM ID wins
-              {"POAMRowKey": "new1"},                                                   # 1: exact key, outranked
-              {"POAM ID": "VUL-9-ZZZ", "POAMRowKey": "new2"},                            # 2: unknown ID -> key
-              {"POAMRowKey": "old3", "FindingKey": "F3", "Host (IP)": "H3"},             # 3: A11 fallback
-              {"POAM ID": "VUL-4-DDD"}, {"POAM ID": "VUL-4-DDD"}]                        # 4, 5: ambiguous
-    expected = {"new1": 0, "new2": 2, "new3": 3}
-    assert G.a26c_resolve_manual(cur, manual) == expected == m_resolve(cur, manual)
-    # The Baseline has no POAM ID: keys only.
-    assert G.a26c_resolve_manual(cur, manual, use_ids=False) == m_resolve(cur, manual, use_ids=False)
-
-
-def test_old_reattach_rules_still_hold_in_both_lanes():
-    def cur(key, host, finding="Compliance|1"):
-        return {"POAMRowKey": key, "FindingKey": finding, "Host (IP)": host}
-    rows = [cur("new1", "HOST1"), cur("new2", "h2"), cur("new3", "h3"), cur("new4", "h3"), cur("new6", "h6"), cur("new7", "h7")]
-    manual = [{"POAMRowKey": "old1", "FindingKey": "Compliance|1", "Host (IP)": "host1"},
-              {"POAMRowKey": "new2", "FindingKey": "Compliance|1", "Host (IP)": "x"},
-              {"POAMRowKey": "old2", "FindingKey": "Compliance|1", "Host (IP)": "h2"},
-              {"POAMRowKey": "old3", "FindingKey": "Compliance|1", "Host (IP)": "h3"},
-              {"POAMRowKey": "old5", "FindingKey": "Compliance|1", "Host (IP)": ""},
-              {"POAMRowKey": "merged", "FindingKey": "Compliance|1", "Host (IP)": "h6; h7"}]
-    assert G.a26c_resolve_manual(rows, manual) == m_resolve(rows, manual) == {"new1": 0, "new2": 1}
-
-
-def test_manual_state_note_survives_a_plugin_feed_update():
-    """Month 1: the note is keyed by POAM ID. Month 2: Tenable re-rated the plugin and added a CVE, so
-    POAMRowKey changed; the note still attaches, and the Manual State row is rewritten to the new key."""
-    m1 = G.normalize_rows([vuln("200001", "High", output="Vulnerable component found", host="hA")], {}, {})
-    row1 = G.make_tables_lite(m1, [])["Vulnerability POAM"][0]
-    upd = vuln("200001", "Critical", output="Vulnerable component found", host="hA")
-    upd.update({"CVE": "CVE-2026-9999", "Synopsis": "Renamed", "Plugin Name": "Renamed"})
-    m2 = G.normalize_rows([upd], {}, {})
-    manual = [{"POAM ID": row1["POAM ID"], "POAMRowKey": row1["POAMRowKey"], "FindingKey": row1["FindingKey"],
-               "Host (IP)": "different text", "Status": "In Progress", "AssignedTo": "J. Smith"}]
-    data, migrated = G.build_lifecycle_tables(m2, [], manual, run_date=TODAY)
-    row2 = data["Vulnerability POAM"][0]
-    assert row2["POAMRowKey"] != row1["POAMRowKey"] and row2["POAM ID"] == row1["POAM ID"]
-    assert (row2["Status"], row2["AssignedTo"]) == ("In Progress", "J. Smith")
-    assert m_resolve(data["Vulnerability POAM"], manual) == {row2["POAMRowKey"]: 0}
-    assert migrated[0]["POAMRowKey"] == row2["POAMRowKey"]
-    # The formula view: matched by POAM ID even before the key is rewritten.
-    assert G.manual_state_match_report(manual, data)["statuses"] == ["Matched"]
-    f = G.a26c_manual_state_formulas()["MatchStatus"]
-    for t in ("tblVulnerabilityPOAM", "tblCompliancePOAM", "tblApplicationPOAM"):
-        assert f"EXACT({t}[POAM ID],tblManualState[[#This Row],[POAM ID]])" in f
-    assert "tblComplianceBaseline[POAM ID]" not in f
+# a27a: RC1's POAM-ID-first matcher tests (m_resolve) are superseded by D5 (identity-checked matching);
+# the feed-update, A11 and ambiguity cases are in test_a27a_matching.py.

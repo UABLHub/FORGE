@@ -1,0 +1,24 @@
+{
+  "schema": "forge-fixture-coverage/1",
+  "note": "Positive coverage the Dev workflow gate demands ONLY for these known input sets (matched by the build's input manifest fingerprint: relative path, size and SHA-256 of every .csv/.txt). Any other input set (prod data, a valid zero-compliance export) gets parity checks only, so a zero-row table passes when Python also says zero. Regenerate a fingerprint with: python -c \"import sys; sys.path.insert(0,'src'); import forge_lite as g; from pathlib import Path; print(g.a27c_input_manifest_fingerprint(Path(sys.argv[1])))\" <input folder>",
+  "fixtures": [
+    {
+      "name": "FORGE_PROD_MIRROR_Run01 (testdata/FORGE_PROD_MIRROR_Run01.zip)",
+      "input_manifest_fingerprint": "c2f2190a8098ec93b7481036d798a7bdb19ac0c37838b0d0b2bc5064c2c30fab",
+      "files": 24,
+      "min_rows": {"qry_RawSource": 1, "qry_VulnerabilityPOAM": 1, "qry_CompliancePOAM": 1, "qry_ComplianceBaseline": 1}
+    },
+    {
+      "name": "FORGE_A25_EDGE (testdata/FORGE_A25_EDGE/inputs)",
+      "input_manifest_fingerprint": "e5cd4fb3beb6608f8b5ba96edf1b2719a47e584ff04e0178f1fd76e079b8ee61",
+      "files": 3,
+      "min_rows": {"qry_RawSource": 1, "qry_VulnerabilityPOAM": 1, "qry_CompliancePOAM": 1, "qry_ComplianceBaseline": 1}
+    },
+    {
+      "name": "FORGE_A26A_INPUT_SAFETY (testdata/FORGE_A26A_INPUT_SAFETY/inputs): no compliance rows by design",
+      "input_manifest_fingerprint": "2baf016ef5c4080d62428c8e294a0f7f3feb76e2273eb9f7c7f9bb7c7ad2637c",
+      "files": 8,
+      "min_rows": {"qry_RawSource": 1, "qry_VulnerabilityPOAM": 1}
+    }
+  ]
+}

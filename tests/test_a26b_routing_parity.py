@@ -83,13 +83,22 @@ def m_ascii_upper(x):
 M_WS = G._A26B_WS
 
 
+M_PAIR_GUARD = "TextEncoding.Unicode, false)) in b{1} >= 216 and b{1} <= 219) otherwise false)"  # a27b cut guard
+
+
+def m_pair_at(t, i):
+    """a27b EMUL of the cut guard: Text.ToBinary(Text.Range(t, i, 2), TextEncoding.Unicode) has high byte D8..DB at b{1}
+    only for a valid surrogate pair (.NET encodes a lone half as U+FFFD, high byte FF)."""
+    a, b = ord(t[i]), ord(t[i + 1])
+    return 0xD800 <= a <= 0xDBFF and 0xDC00 <= b <= 0xDFFF
+
+
 def m_norm_output(s):
-    anchor("fxNormOutput", "Text.SplitAny(t, ws)", "hi >= 55296 and hi <= 56319 then 499 else 500", "fxAsciiUpper(cut)")
+    anchor("fxNormOutput", "Text.SplitAny(t, ws)", M_PAIR_GUARD + " then 499 else 500", "fxAsciiUpper(cut)")
     t = u16(m_safe_text(s))
     collapsed = " ".join(p for p in m_split_any(t, M_WS) if p != "")
     if len(collapsed) > 500:
-        hi = ord(collapsed[499])
-        collapsed = collapsed[:499] if 0xD800 <= hi <= 0xDBFF else collapsed[:500]
+        collapsed = collapsed[:499] if m_pair_at(collapsed, 499) else collapsed[:500]
     return from_u16(m_ascii_upper(collapsed))
 
 
@@ -247,9 +256,13 @@ def m_severity_note(v):
 
 
 def m_split_join(values):
-    anchor("fxSplitJoin", 'Text.Split(fxSafeText(_), ";")', 'not Text.StartsWith(_, "... (+")', 'Comparer.Ordinal), "; ")')
-    parts = {m_safe_text(p) for v in values for p in m_safe_text(v).split(";")}
-    return "; ".join(sorted(p for p in parts if p and not p.startswith("... (+")))
+    # a27b: markers are summed into one final marker and the join is capped (full port: tests/test_a27b_parity_emulated_m.py)
+    anchor("fxSplitJoin", 'Text.Split(fxSafeText(_), ";")', 'IsMarker = (p as text) as logical => Text.StartsWith(p, "... (+")',
+           'entries = List.Sort(List.Distinct(List.Select(parts, each not IsMarker(_))), Comparer.Ordinal)', 'fxJoinCappedPlus(entries, extra)')
+    parts = [m_safe_text(p) for v in values for p in m_safe_text(v).split(";")]
+    entries = sorted({p for p in parts if p and not p.startswith("... (+")}, key=lambda x: x.encode("utf-16-be", "surrogatepass"))
+    assert not any(p.startswith("... (+") for p in parts), "no markers expected in this port's inputs"
+    return "; ".join(entries)
 
 
 def m_canonical_table(cols, rows):
@@ -257,7 +270,8 @@ def m_canonical_table(cols, rows):
     n = Q["qry_NormalizedSource"]
     for frag in ("HdrCanon = Record.FromList(", "DupTargets = List.Select(List.Distinct(SrcTargets)",
                  'List.First(List.Select(List.Transform(cols, (c) => Record.Field(row, c)), (v) => fxSafeText(v) <> ""), "")',
-                 "Src = if List.IsEmpty(Singles) then Merged else Table.RenameColumns(Merged, Singles),\n    Records = Table.ToRecords(Src),"):
+                 "Src = if List.IsEmpty(Singles) then Merged else Table.RenameColumns(Merged, Singles),\n    Records = Table.ToRecords(Src),",
+                 "HdrCopy = (c as text) as number", "if ca <> cb then Value.Compare(ca, cb) else if ea <> eb then Value.Compare(ea, eb) else Comparer.Ordinal(a, b)"):
         assert frag in n, frag
     i = n.index("HdrCanon = Record.FromList(") + len("HdrCanon = Record.FromList(")
     names_txt, keys_txt = n[i:n.index("),\n", i)].split("}, {")
@@ -292,7 +306,18 @@ def m_canonical_table(cols, rows):
             if t not in dups:
                 o[t] = r.get(c)
         for t in dups:
-            vals = [r.get(c) for c, tt in zip(cols, targets) if tt == t and m_safe_text(r.get(c))]
+            # a27b (B05): HdrCopy, exact spelling, ordinal name -- never column order
+            def copy(c):
+                k = lower(collapse(c))
+                if k in canon:
+                    return 0
+                if len(k) >= 3 and k[-1] in "0123456789" and k[-2] in "._":
+                    return int(k[-1])
+                if len(k) >= 4 and k[-1] in "0123456789" and k[-2] in "0123456789" and k[-3] in "._":
+                    return int(k[-2:])
+                return 99
+            ranked = sorted((c for c, tt in zip(cols, targets) if tt == t), key=lambda c: (copy(c), 0 if c == t else 1, c.encode("utf-16-be", "surrogatepass")))
+            vals = [r.get(c) for c in ranked if m_safe_text(r.get(c))]
             o[t] = vals[0] if vals else ""
         out_rows.append(o)
     return out_rows
@@ -356,9 +381,9 @@ def test_unclassified_critical_high_go_to_vulnerability_poam_flagged(sev):
     data = G.make_tables_lite([n], [])
     assert data["Needs Classification"] == []
     assert data["Vulnerability POAM"][0]["Flags"] == "Unclassified \u2013 no Plugin ID"
-    anchor("qry_NormalizedSource",
-           'unclassified = List.Contains({"Critical","High"}, sev) and plugin0 = "" and cve = "" and List.Contains({"Unknown","Informational"}, family0),',
-           'family = if unclassified then "Vulnerability" else family0,',
+    anchor("qry_NormalizedSource",  # a27b: the D3 decision table (tests/test_a27b_routing_d3.py has the full matrix)
+           'unclassified = List.Contains({"Critical","High"}, sev) and noId and not blank,',
+           'family = if blank then "Informational" else if unclassified then "Vulnerability" else if needsClass then "Unknown" else family0,',
            'if expected="Vulnerability POAM" and plugin0="" and cve="" then "Unclassified #(2013) no Plugin ID"')
 
 
@@ -620,7 +645,7 @@ def test_poam_output_key_same_in_both_lanes(output):
 
 
 def test_finding_key_title_cut_same_in_both_lanes():
-    anchor("fxMakeFindingKey", "hi >= 55296 and hi <= 56319 then 179 else 180")
+    anchor("fxMakeFindingKey", M_PAIR_GUARD + " then 179 else 180")
     title = "t" * 179 + "\U0001F600tail"
     r = vuln("700011", "High")
     r["Plugin Name"] = r["Synopsis"] = title
@@ -638,7 +663,7 @@ def test_static_build_unclassified_high_on_vuln_poam_and_needs_classification_vi
     write_csv(inp / "unlabelled.csv", hdr, [{"Severity": "High", "Name": "No id high", "Host": "h1", "IP Address": "192.0.2.1", "First Observed": "2026-01-01"},
                                            {"Severity": "Medium", "Name": "No id medium", "Host": "h2", "IP Address": "192.0.2.2", "First Observed": "2026-01-01"}])
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out), "--run-id", "T26B",
-                        "--environment", "TEST", "--static-only"], capture_output=True, text=True, timeout=600)
+                        "--environment", "TEST", "--static-only"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     wb = load_workbook(static_workbook(out), data_only=True)
     try:

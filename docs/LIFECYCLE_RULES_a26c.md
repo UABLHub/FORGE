@@ -1,3 +1,6 @@
+> **Superseded by `docs/LIFECYCLE_RULES_a27a.md` (RC2, a27a).** D5 replaced the 3-character IDs and rank suffixes,
+> D6 removed Reopened, and B3 changed MatchStatus. Kept for history only.
+
 # FORGE Lite lifecycle rules (a26c, RC1)
 
 These rules apply to the Python lane (`build_lifecycle_tables`, `a26c_lifecycle`, `assign_stable_poam_ids`)

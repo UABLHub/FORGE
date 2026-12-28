@@ -260,10 +260,8 @@ def parse_date(v: Any) -> Optional[dt.date]:
     first = tok[0] if tok else ''
 
     def num(x: str) -> Optional[int]:
-        try:
-            return int(x)
-        except Exception:
-            return None
+        # a27b (R2 m1): ASCII digits only, as M fxParseDate; int() would also take ' 7', '+7', '1_0' or other scripts' digits.
+        return int(x) if x and x.isascii() and x.isdigit() else None
 
     def mk(y: Optional[int], m: Optional[int], d: Optional[int]) -> Optional[dt.date]:
         if y is None or m is None or d is None:
@@ -905,7 +903,7 @@ def _rc9_base_normalize_rows_impl(raw_rows: List[Dict[str, Any]], manual: Dict[s
         if not prior:
             row['LifecycleState'] = 'New'
         elif prior_status == 'Closed' and row['Status'] != 'Closed':
-            row['LifecycleState'] = 'Reopened'
+            row['LifecycleState'] = 'Continuing'  # a27a (D6): no Reopened
         elif row['Status'] == 'Closed':
             row['LifecycleState'] = 'Closed'
         else:
@@ -919,8 +917,8 @@ def _rc9_base_normalize_rows_impl(raw_rows: List[Dict[str, Any]], manual: Dict[s
 def _lite_vuln_ordered(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Vulnerability POAM order, identical to the M lane: severity weight desc, Plugin ID, POAMRowKey (ordinal)."""
     weight = {'CRITICAL': 5, 'HIGH': 4, 'MEDIUM': 3, 'LOW': 2, 'INFO': 1, 'INFORMATIONAL': 1}
-    ordered = sorted(rows, key=lambda r: (-weight.get(safe_text(r.get('Severity')).upper(), 0),
-                                          safe_text(r.get('Plugin ID')), safe_text(r.get('POAMRowKey'))))
+    ordered = sorted(rows, key=lambda r: (-weight.get(safe_text(r.get('Severity')).upper(), 0),  # a27b: UTF-16 ordinal
+                                          _a27b_u16key(safe_text(r.get('Plugin ID'))), _a27b_u16key(safe_text(r.get('POAMRowKey')))))
     for i, r in enumerate(ordered, start=1):
         r['POAM ID'] = f'VUL{i:05d}'
     return ordered
@@ -938,8 +936,9 @@ def aggregate(rows: List[Dict[str, Any]], headers: List[str], prefix: str) -> Li
         best_cat_value = next((g.get('CAT Source Value') for g in grp if safe_text(g.get('CAT')) and safe_text(g.get('CAT')).upper() != 'UNKNOWN'), first.get('CAT Source Value', ''))
         cross_ref = next((safe_text(g.get('Cross Reference')) for g in grp if safe_text(g.get('Cross Reference'))), '')
         scanner_result, scanner_validation = aggregate_scanner_results(grp)
-        hosts = join_capped(sorted(set((safe_text(g.get('Host (IP)')) for g in grp if safe_text(g.get('Host (IP)'))))))
-        evs = join_capped(sorted(set((g.get('EvidenceVariantKey', '') for g in grp if g.get('EvidenceVariantKey')))))
+        # a27b (R2 m2): ordinal = UTF-16 code units, as M Comparer.Ordinal
+        hosts = join_capped(sorted(set((safe_text(g.get('Host (IP)')) for g in grp if safe_text(g.get('Host (IP)')))), key=_a27b_u16key))
+        evs = join_capped(sorted(set((g.get('EvidenceVariantKey', '') for g in grp if g.get('EvidenceVariantKey'))), key=_a27b_u16key))
         row = {h: '' for h in headers}
         row.update({'POAM ID': f'{prefix}{idx:05d}', 'Plugin ID': first.get('Plugin ID', ''), 'CVE': first.get('CVE', ''), 'Control Reference': first.get('Control Reference', ''), 'Compliance Title': first.get('Compliance Title', ''), 'Primary Route': first.get('SourceFamily', ''), 'Database Technology': first.get('Database Technology', ''), 'Database Name': first.get('Database Name', ''), 'Database Instance': first.get('Database Instance', ''), 'Synopsis': first.get('Synopsis', ''), 'Plugin Output': first.get('Plugin Output', ''), 'Plugin Output / Evidence': first.get('Plugin Output / Evidence', ''), 'Vulnerability Id': first.get('Vulnerability Id', ''), 'Severity': first.get('Severity', ''), 'CAT': best_cat, 'CAT Source Field': best_cat_field, 'CAT Source Value': best_cat_value, 'Cross Reference': cross_ref, 'Scanner Result': scanner_result, 'Scanner Result Validation': scanner_validation, 'RemediationSteps': first.get('RemediationSteps', ''), 'AssignedTo': first.get('AssignedTo', ''), 'Status': first.get('Status', ''), 'Justification': first.get('Justification', ''), 'Milestones and Updates': first.get('Milestones and Updates', ''), 'Host (IP)': hosts, 'TargetCompletion': first.get('TargetCompletion', ''), 'LastModified': first.get('LastModified', ''), 'DueDate': first.get('DueDate', ''), 'SLAStatus': first.get('SLAStatus', ''), 'ActualCompletionDate': first.get('ActualCompletionDate', ''), 'Admin Comments/Evidence': first.get('Admin Comments/Evidence', ''), 'FindingKey': first.get('FindingKey', ''), 'POAMRowKey': first.get('POAMRowKey', ''), 'EvidenceVariantKeyList': evs, 'SourceRowCount': len(grp), 'LifecycleState': first.get('LifecycleState', '')})
         if 'Flags' in headers:  # a26b
@@ -1509,9 +1508,8 @@ def _apply_table_doctrine_com(ws, mark=None) -> None:
             except Exception:
                 pass
             try:
-                rng.Validation.Add(3, 1, 1, _DROPDOWN_LISTS[h])
-                rng.Validation.IgnoreBlank = True
-                rng.Validation.InCellDropdown = True
+                # a27a (R1 MAJOR-5): no dropdown on a query-loaded sheet; a note points to Manual State.
+                _a27a_input_note_com(rng)
             except Exception:
                 pass
             mark('VISUALS_PAINT_BEGIN', sheet=ws.Name, column=h)
@@ -1678,8 +1676,10 @@ def _excel_com_embed_inline(xlsx_path: Path, input_dir: Path, open_after: bool=F
 
         try:  # a26d: Python numbers for the live Executive Summary, read before Excel opens the file
             es_expected = read_executive_summary_registry(xlsx_path)
+            a27c_direct_formulas = a27c_read_direct_summary_formulas(xlsx_path)  # a27c
         except Exception as exc:
             es_expected = {}
+            a27c_direct_formulas = {}
             result['executive_summary_live_check'] = {'error': 'registry unreadable: ' + str(exc)[:200]}
         mark('WORKBOOK_OPEN_BEGIN', workbook=str(xlsx_path))
         wb = excel.Workbooks.Open(
@@ -1873,6 +1873,7 @@ def _excel_com_embed_inline(xlsx_path: Path, input_dir: Path, open_after: bool=F
         # a26c: the bindings deleted and re-created the output tables, which turns formulas that
         # reference them into #REF!. Re-apply the Manual State formula columns and count block.
         _a26c_post_load_formulas_com(wb, mark)
+        _a27c_post_load_summary_formulas_com(wb, a27c_direct_formulas, mark)  # a27c
 
         try:
             for _nm in VISIBLE_SHEETS:
@@ -3187,7 +3188,7 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
         sev_raw = get_first(rr, 'Severity', 'Risk', 'Risk Factor')
         sev = normalize_severity(sev_raw)
         row['Severity'] = sev
-        cls = _a26b_unclassified_reroute(_v25_classify_raw(rr, sev, cve, control, plugin, remediation), sev, plugin, cve)
+        cls = _a26b_unclassified_reroute(_v25_classify_raw(rr, sev, cve, control, plugin, remediation), sev, plugin, cve, rr)  # a27b: D3 table
         row.update(cls)
         row['CVE'] = cve
         row['Plugin ID'] = plugin or (_v25_explicit_app_id(rr) if cls['SourceFamily'] == 'Application' else '') or cve
@@ -3497,10 +3498,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A25G'
-BUILD_NAME = 'FORGE Lite V25.1 A25G - POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
+VERSION = 'V25.1 LITE A27D'
+BUILD_NAME = 'FORGE Lite V25.1 A27D - RC2: input safety, parity, stable 8-char IDs, fail-closed Manual State, live summary, fail-closed gate; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A25G'
+DISPLAY_VERSION = 'V25.1 A27D'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline', 'Needs Classification']  # a26b (D3): Needs Classification is visible
 HIDDEN_SHEETS = ['Executive Summary Source', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3798,7 +3799,7 @@ def _a26b_cut_units(s: str, n: int) -> str:
 def _a26b_cve_list(value: Any) -> str:
     """Normalized CVE list: every CVE-YYYY-NNNN(+) token, upper case, de-duplicated, sorted, joined '; '."""
     text = safe_text(value)
-    if not text:
+    if not text or 'cve-' not in text.translate(_A26B_ASCII_LOW):  # a27b (R4 F6): no CVE- head, no token
         return ''
     table = {ord(c): ' ' for c in _A26B_CVE_DELIMS}
     found = set()
@@ -3810,7 +3811,7 @@ def _a26b_cve_list(value: Any) -> str:
         if (head == 'CVE-' and len(parts) == 2 and len(parts[0]) == 4 and all(ch in _A26B_DIGITS for ch in parts[0])
                 and len(parts[1]) >= 4 and all(ch in _A26B_DIGITS for ch in parts[1])):
             found.add('CVE-' + tok[4:])
-    return '; '.join(sorted(found))
+    return '; '.join(sorted(found, key=_a27b_u16key))
 
 
 _A26B_CVE_TEXT_FIELDS = ('Name', 'Title', 'Finding ID', 'Vulnerability Id', 'Cross References', 'Description')
@@ -4543,6 +4544,8 @@ _XL_ERROR_CODES = {-2146826281: '#DIV/0!', -2146826246: '#N/A', -2146826259: '#N
 def _es_table_columns(tbl: str) -> List[str]:
     if tbl == 'tblRawSource':
         return list(_ES_RAW_SOURCE_COLUMNS)
+    if tbl == 'tblManualState':  # a27c: MatchKey/MatchStatus are formula columns of the operator table
+        return list(MANUAL_STATE_HEADERS) + [h for h in globals().get('A26C_MANUAL_FORMULA_HEADERS', []) if h not in MANUAL_STATE_HEADERS]
     return list(globals()[_ES_TABLE_HEADER_LISTS[tbl]])
 
 
@@ -4696,9 +4699,7 @@ class _ESContext:
     # --- metric kinds: return (formula_without_equals, python_value)
     def count(self, tbl: str, crits: List[Tuple[str, str]], optional: bool=False) -> Tuple[str, Any]:
         f = es_countifs_formula(tbl, crits)
-        if optional:
-            ok = self.has(tbl, [c for c, _ in crits])
-            return (f'IFERROR({f},0)', _es_python_countifs(self.rows(tbl), crits) if ok else 0)
+        # a27c: no optional inputs any more; a missing column raises here and never reads as 0.
         if not self.has(tbl, [c for c, _ in crits]):
             raise ValueError(f'Executive Summary: required column missing from {tbl}: {crits}')
         return (f, _es_python_countifs(self.rows(tbl), crits))
@@ -4706,7 +4707,8 @@ class _ESContext:
     def distinct(self, tbl: str, field: str, crits: List[Tuple[str, str]]) -> Tuple[str, Any]:
         if not self.has(tbl, [field] + [c for c, _ in crits]):
             raise ValueError(f'Executive Summary: required column missing from {tbl}: {field} {crits}')
-        return (es_distinct_formula(tbl, field, crits), _es_python_distinct(self.rows(tbl), field, crits))
+        # a27c: exact MATCH-based distinct count with direct references (re-applied after the native loads).
+        return (a27c_distinct_formula(tbl, field, crits), a27c_python_distinct(self.rows(tbl), field, crits))
 
     def any_nonblank_rows(self, tbl: str, cols: List[str]) -> Tuple[str, Any]:
         parts = '+'.join(f'({_es_ref(tbl, c)}<>"")' for c in cols)
@@ -5007,6 +5009,7 @@ def write_live_executive_summary(wb: Workbook, data: Dict[str, List[Dict[str, An
         ws.cell(r, 8).value = label
         b.put(key, f'I{r}', fv, 'Closures and Data Quality', label, basis)
         ws.cell(r, 10).value = basis
+    a27c_add_summary_cards(ws, b, ctx)  # a27c: Manual State conflicts / ID changed, NOHEADER files
 
     # ---- the four charts
     chart1 = BarChart(); chart1.title = 'Open Vulnerability POAM Rows by Severity'; chart1.height = 7; chart1.width = 11
@@ -5081,7 +5084,8 @@ def es_validate_live_summary(wb: Workbook) -> List[str]:
     if not reg:
         problems.append('registry is empty')
     keys = {r['MetricKey'] for r in reg}
-    for need in ('workload.source_rows', 'routing.needs_classification', 'routing.route_exceptions', 'workload.application_poam_rows',
+    for need in (*A27C_DIRECT_METRIC_KEYS, *A27C_CARD_KEYS,  # a27c
+                 'workload.source_rows', 'routing.needs_classification', 'routing.route_exceptions', 'workload.application_poam_rows',
                  'compliance.baseline_rows', 'sla.overdue.all_poams', 'sla.due_soon.all_poams', 'tracker.overall',
                  *[f'vulnerability.open_rows.{s.lower()}' for s in SEVERITY_VALUES],
                  *[f'compliance.open_rows.{c.lower().replace(" ", "_")}' for c in CAT_VALUES]):
@@ -5099,7 +5103,8 @@ def es_validate_live_summary(wb: Workbook) -> List[str]:
             continue
         if any(bad in cell for bad in ES_FORBIDDEN_REFERENCES):
             problems.append(f"{r['MetricKey']} reads a static or connection-only surface")
-        if re.search(r'\btbl[A-Za-z0-9_]+\[', re.sub(r'INDIRECT\("[^"]*"\)', 'INDIRECT()', cell)):
+        problems.extend(a27c_validate_direct_metric(r['MetricKey'], cell))  # a27c
+        if r['MetricKey'] not in A27C_DIRECT_METRIC_KEYS and re.search(r'\btbl[A-Za-z0-9_]+\[', re.sub(r'INDIRECT\("[^"]*"\)', 'INDIRECT()', cell)):
             problems.append(f"{r['MetricKey']} uses a direct structured reference (#REF! after the native build)")
         for t in table_ref.findall(cell):
             if t not in ES_ALLOWED_TABLES:
@@ -5145,6 +5150,8 @@ def es_values_match(expected: Any, actual: Any) -> bool:
     """Excel vs Python value equality for the summary (numbers within 1e-6, text exact)."""
     if isinstance(actual, int) and actual in _XL_ERROR_CODES:
         actual = _XL_ERROR_CODES[actual]
+    if a27c_is_excel_error(actual) or a27c_is_excel_error(expected):  # a27c: an error is never correct
+        return False
     if isinstance(expected, (int, float)) and not isinstance(expected, bool):
         return isinstance(actual, (int, float)) and not isinstance(actual, bool) and abs(float(actual) - float(expected)) <= 1e-6
     return safe_text(actual) == safe_text(expected)
@@ -5204,7 +5211,7 @@ def create_base_workbook(data: Dict[str, List[Dict[str, Any]]], manifest: List[D
     return wb
 
 def vba_standard_module() -> str:
-    return 'Option Explicit\nPrivate Function IsSupportSheet(ByVal nm As String) As Boolean\n    IsSupportSheet = (nm = "Executive Summary Source" Or nm = "Route Reconciliation" Or nm = "Baseline Seed" Or nm = "Manual State" Or nm = "Lite Config" Or nm = "Raw Source" Or nm = "Normalized Source" Or nm = "Color Matrix" Or nm = "Dropdown Selections")\nEnd Function\nPrivate Function IsOperatorSheet(ByVal nm As String) As Boolean\n    IsOperatorSheet = (nm = "Executive Summary" Or nm = "Vulnerability POAM" Or nm = "Compliance POAM" Or nm = "Application POAM" Or nm = "Compliance Baseline")\nEnd Function\nPrivate Function HeaderColumn(ByVal ws As Worksheet, ByVal headerText As String) As Long\n    Dim c As Range\n    HeaderColumn = 0\n    For Each c In ws.Rows(1).Cells\n        If Len(CStr(c.Value)) = 0 And c.Column > ws.UsedRange.Columns.Count + 8 Then Exit For\n        If Trim$(CStr(c.Value)) = headerText Then HeaderColumn = c.Column: Exit Function\n    Next c\nEnd Function\nPrivate Function LastTableRow(ByVal ws As Worksheet) As Long\n    On Error Resume Next\n    If ws.ListObjects.Count > 0 Then LastTableRow = ws.ListObjects(1).Range.Row + ws.ListObjects(1).Range.Rows.Count - 1 Else LastTableRow = ws.Cells(ws.Rows.Count,1).End(xlUp).Row\n    If LastTableRow < 1 Then LastTableRow = 1\nEnd Function\nPrivate Sub AddListValidation(ByVal rng As Range, ByVal valuesCsv As String)\n    If rng Is Nothing Then Exit Sub\n    On Error Resume Next\n    rng.Validation.Delete\n    rng.Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:=valuesCsv\n    rng.Validation.IgnoreBlank = True: rng.Validation.InCellDropdown = True\n    On Error GoTo 0\nEnd Sub\nPrivate Sub PaintValue(ByVal c As Range)\n    Dim v As String: v = UCase$(Trim$(CStr(c.Value)))\n    If Len(v)=0 Then Exit Sub\n    c.Interior.Pattern = xlSolid\n    Select Case v\n        Case "CRITICAL","HIGH","CAT I","OPEN","OPEN (NEW)","DUE SOON": c.Interior.Color=RGB(192,0,0): c.Font.Color=RGB(255,255,255)\n        Case "OVERDUE": c.Interior.Color=RGB(128,0,0): c.Font.Color=RGB(255,255,255)\n        Case "MEDIUM","CAT II","IN PROGRESS","NEAR DUE": c.Interior.Color=RGB(255,192,0): c.Font.Color=RGB(0,0,0)\n        Case "LOW","CAT III","CLOSED","PASSED","ON TRACK","PASS","LOADED": c.Interior.Color=RGB(112,173,71): c.Font.Color=RGB(0,0,0)\n        Case "INFO": c.Interior.Color=RGB(157,195,230): c.Font.Color=RGB(0,0,0)\n        Case "UNKNOWN","NO DUE DATE","CHECK PQ","NOT LOADED": c.Interior.Color=RGB(166,166,166): c.Font.Color=RGB(0,0,0)\n        Case "TECHNICAL DEPENDENCY","REOPENED": c.Interior.Color=RGB(112,48,160): c.Font.Color=RGB(255,255,255)\n        Case "ACCEPTED RISK": c.Interior.Color=RGB(91,155,213): c.Font.Color=RGB(255,255,255)\n        Case "COMPENSATING CONTROL": c.Interior.Color=RGB(128,100,162): c.Font.Color=RGB(255,255,255)\n        Case "FALSE POSITIVE": c.Interior.Color=RGB(157,195,230): c.Font.Color=RGB(0,0,0)\n        Case "NOT APPLICABLE": c.Interior.Color=RGB(217,217,217): c.Font.Color=RGB(0,0,0)\n        Case "RISK ADJUSTED": c.Interior.Color=RGB(244,177,131): c.Font.Color=RGB(0,0,0)\n    End Select\nEnd Sub\nPrivate Sub ApplyTableDoctrine(ByVal ws As Worksheet)\n    Dim lo As ListObject, c As Range, h As Variant, lastR As Long, col As Long, rng As Range\n    If ws Is Nothing Then Exit Sub\n    lastR = LastTableRow(ws)\n    On Error Resume Next\n    For Each lo In ws.ListObjects\n        lo.TableStyle = "TableStyleMedium2"\n        lo.HeaderRowRange.Interior.Color = RGB(31,78,121)\n        lo.HeaderRowRange.Font.Color = RGB(255,255,255)\n        lo.HeaderRowRange.Font.Bold = True\n        lo.HeaderRowRange.HorizontalAlignment = xlCenter\n        lo.HeaderRowRange.VerticalAlignment = xlCenter\n        lo.HeaderRowRange.WrapText = True\n    Next lo\n    On Error GoTo 0\n    ws.Rows(1).RowHeight = 22\n    For Each c In ws.Rows(1).Cells\n        h = Trim$(CStr(c.Value))\n        If h = "" And c.Column > ws.UsedRange.Columns.Count + 8 Then Exit For\n        col = c.Column\n        Select Case h\n            Case "Plugin Output","Plugin Output / Evidence","RemediationSteps","Milestones and Updates","Admin Comments/Evidence","Synopsis","Compliance Title"\n                ws.Columns(col).ColumnWidth=38\n                If lastR>=2 Then ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).HorizontalAlignment=xlLeft: ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).VerticalAlignment=xlTop: ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).WrapText=True\n            Case "POAM ID","Plugin ID","CVE","Vulnerability Id","Control Reference","Severity","CAT","AssignedTo","Status","Justification","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","SourceRowCount","LifecycleState"\n                ws.Columns(col).ColumnWidth=16\n                If lastR>=2 Then ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).HorizontalAlignment=xlCenter: ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).VerticalAlignment=xlCenter: ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).WrapText=True\n            Case "Host (IP)","SourceFile","SourcePath","RouteReason": ws.Columns(col).ColumnWidth=28\n            Case Else: ws.Columns(col).ColumnWidth=18\n        End Select\n    Next c\n    For Each h In Array("Status","Justification","Severity","CAT","SLAStatus")\n        col=HeaderColumn(ws,CStr(h))\n        If col>0 And lastR>=2 Then\n            Set rng=ws.Range(ws.Cells(2,col),ws.Cells(lastR,col))\n            Select Case CStr(h)\n                Case "Status": AddListValidation rng,"Open (New),Open,In Progress,Closed"\n                Case "Justification": AddListValidation rng,"PASSED,False Positive,Operational Requirement,Technical Dependency,Accepted Risk,Compensating Control,Not Applicable,Risk Adjusted"\n                Case "Severity": AddListValidation rng,"Critical,High,Medium,Low,Info,Unknown"\n                Case "CAT": AddListValidation rng,"CAT I,CAT II,CAT III,Unknown"\n                Case "SLAStatus": AddListValidation rng,"OVERDUE,Due Soon,Near Due,On Track,No Due Date,Closed"\n            End Select\n            For Each c In rng.Cells: PaintValue c: Next c\n        End If\n    Next h\n    For Each h In Array("FindingKey","POAMRowKey","EvidenceVariantKeyList","EvidenceVariantKey","SourceRowCount")\n        col=HeaderColumn(ws,CStr(h)): If col>0 Then ws.Columns(col).Hidden=True\n    Next h\nEnd Sub\nPrivate Sub ResetFilters(ByVal ws As Worksheet)\n    Dim lo As ListObject\n    On Error Resume Next\n    For Each lo In ws.ListObjects\n        If lo.AutoFilter.FilterMode Then lo.AutoFilter.ShowAllData\n    Next lo\n    On Error GoTo 0\nEnd Sub\nPublic Sub FORGE_V25_ShowOperatorTabs()\n    Dim ws As Worksheet\n    For Each ws In ThisWorkbook.Worksheets\n        If IsOperatorSheet(ws.Name) Then ws.Visible=xlSheetVisible\n    Next ws\nEnd Sub\nPublic Sub FORGE_V25_ApplyVisualsSilent()\n    Dim nm As Variant, ws As Worksheet\n    FORGE_V25_ShowOperatorTabs\n    For Each nm In Array("Vulnerability POAM","Compliance POAM","Application POAM","Compliance Baseline","Needs Classification","Route Reconciliation","Raw Source","Normalized Source","Executive Summary Source")\n        Set ws=Nothing: On Error Resume Next: Set ws=ThisWorkbook.Worksheets(CStr(nm)): On Error GoTo 0\n        If Not ws Is Nothing Then ApplyTableDoctrine ws\n    Next nm\nEnd Sub\nPrivate Sub CaptureManualStateFromSheet(ByVal ws As Worksheet, ByVal tgt As Worksheet, ByRef outRow As Long)\n    Dim lastR As Long, r As Long\n    Dim cHost As Long, cPOAM As Long, cFinding As Long, cEvidence As Long, cStatus As Long, cJust As Long, cAssign As Long, cMile As Long, cAdmin As Long, cActual As Long, cTarget As Long\n    Dim poam As String, finding As String\n    If ws Is Nothing Then Exit Sub\n    lastR = LastTableRow(ws)\n    If lastR < 2 Then Exit Sub\n    cPOAM = HeaderColumn(ws, "POAMRowKey"): cFinding = HeaderColumn(ws, "FindingKey"): cEvidence = HeaderColumn(ws, "EvidenceVariantKeyList"): cHost = HeaderColumn(ws, "Host (IP)")\n    cStatus = HeaderColumn(ws, "Status"): cJust = HeaderColumn(ws, "Justification"): cAssign = HeaderColumn(ws, "AssignedTo")\n    cMile = HeaderColumn(ws, "Milestones and Updates"): cAdmin = HeaderColumn(ws, "Admin Comments/Evidence")\n    cActual = HeaderColumn(ws, "ActualCompletionDate"): cTarget = HeaderColumn(ws, "TargetCompletion")\n    If cPOAM = 0 And cFinding = 0 Then Exit Sub\n    For r = 2 To lastR\n        poam = "": If cPOAM > 0 Then poam = Trim$(CStr(ws.Cells(r, cPOAM).Value))\n        finding = "": If cFinding > 0 Then finding = Trim$(CStr(ws.Cells(r, cFinding).Value))\n        If poam <> "" Or finding <> "" Then\n            outRow = outRow + 1\n            tgt.Cells(outRow, 1).Value = finding\n            tgt.Cells(outRow, 2).Value = poam\n            tgt.Cells(outRow, 3).Value = IIf(cEvidence > 0, CStr(ws.Cells(r, cEvidence).Value), "")\n            tgt.Cells(outRow, 4).Value = IIf(poam <> "", poam, finding)\n            tgt.Cells(outRow, 5).Value = IIf(cStatus > 0, CStr(ws.Cells(r, cStatus).Value), "")\n            tgt.Cells(outRow, 6).Value = IIf(cJust > 0, CStr(ws.Cells(r, cJust).Value), "")\n            tgt.Cells(outRow, 7).Value = IIf(cAssign > 0, CStr(ws.Cells(r, cAssign).Value), "")\n            tgt.Cells(outRow, 8).Value = IIf(cMile > 0, CStr(ws.Cells(r, cMile).Value), "")\n            tgt.Cells(outRow, 9).Value = IIf(cAdmin > 0, CStr(ws.Cells(r, cAdmin).Value), "")\n            tgt.Cells(outRow, 10).Value = IIf(cActual > 0, CStr(ws.Cells(r, cActual).Value), "")\n            tgt.Cells(outRow, 11).Value = IIf(cTarget > 0, CStr(ws.Cells(r, cTarget).Value), "")\n            tgt.Cells(outRow, 12).Value = Now\n            tgt.Cells(outRow, 13).Value = ws.Name\n            tgt.Cells(outRow, 14).Value = Now\n            If cHost > 0 Then tgt.Cells(outRow, 15).Value = ws.Cells(r, cHost).Value\n        End If\n    Next r\nEnd Sub\nPublic Sub FORGE_V25_SaveManualState()\n    Dim ws As Worksheet, tgt As Worksheet, outRow As Long, lo As ListObject\n    On Error GoTo CleanFail\n    Set tgt = ThisWorkbook.Worksheets("Manual State")\n    DeleteTableRows "Manual State"\n    outRow = 1\n    Dim nm As Variant\n    For Each nm In Array("Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline")\n        Set ws = Nothing: On Error Resume Next: Set ws = ThisWorkbook.Worksheets(CStr(nm)): On Error GoTo 0\n        CaptureManualStateFromSheet ws, tgt, outRow\n    Next nm\n    If tgt.ListObjects.Count = 0 And outRow >= 2 Then\n        Set lo = tgt.ListObjects.Add(xlSrcRange, tgt.Range(tgt.Cells(1, 1), tgt.Cells(outRow, 15)), , xlYes)\n        lo.Name = "tblManualState"\n        lo.TableStyle = "TableStyleMedium2"\n    ElseIf tgt.ListObjects.Count > 0 And outRow >= 2 Then\n        Set lo = tgt.ListObjects(1)\n        lo.Resize tgt.Range(lo.Range.Cells(1, 1), tgt.Cells(outRow, lo.Range.Columns.Count))\n    End If\n    Exit Sub\nCleanFail:\n    MsgBox "FORGE V25 Save Manual State failed: " & Err.Description, vbExclamation, "FORGE V25"\nEnd Sub\nPrivate Sub RestoreManualStateToSheet(ByVal ws As Worksheet, ByVal src As Worksheet)\n    Dim lastR As Long, r As Long, srcLastR As Long, sr As Long, key As String, srcKey As String\n    Dim cPOAM As Long, cFinding As Long, cStatus As Long, cJust As Long, cAssign As Long, cMile As Long, cAdmin As Long, cActual As Long, cTarget As Long\n    Dim sPOAM As Long, sFinding As Long, sStatus As Long, sJust As Long, sAssign As Long, sMile As Long, sAdmin As Long, sActual As Long, sTarget As Long\n    If ws Is Nothing Or src Is Nothing Then Exit Sub\n    lastR = LastTableRow(ws): srcLastR = LastTableRow(src)\n    If lastR < 2 Or srcLastR < 2 Then Exit Sub\n    cPOAM = HeaderColumn(ws, "POAMRowKey"): cFinding = HeaderColumn(ws, "FindingKey")\n    cStatus = HeaderColumn(ws, "Status"): cJust = HeaderColumn(ws, "Justification"): cAssign = HeaderColumn(ws, "AssignedTo")\n    cMile = HeaderColumn(ws, "Milestones and Updates"): cAdmin = HeaderColumn(ws, "Admin Comments/Evidence")\n    cActual = HeaderColumn(ws, "ActualCompletionDate"): cTarget = HeaderColumn(ws, "TargetCompletion")\n    sPOAM = HeaderColumn(src, "POAMRowKey"): sFinding = HeaderColumn(src, "FindingKey")\n    sStatus = HeaderColumn(src, "Status"): sJust = HeaderColumn(src, "Justification"): sAssign = HeaderColumn(src, "AssignedTo")\n    sMile = HeaderColumn(src, "Milestones and Updates"): sAdmin = HeaderColumn(src, "Admin Comments/Evidence")\n    sActual = HeaderColumn(src, "ActualCompletionDate"): sTarget = HeaderColumn(src, "TargetCompletion")\n    If cPOAM = 0 And cFinding = 0 Then Exit Sub\n    For r = 2 To lastR\n        key = "": If cPOAM > 0 Then key = Trim$(CStr(ws.Cells(r, cPOAM).Value))\n        If key = "" And cFinding > 0 Then key = Trim$(CStr(ws.Cells(r, cFinding).Value))\n        If key <> "" Then\n            For sr = 2 To srcLastR\n                srcKey = "": If sPOAM > 0 Then srcKey = Trim$(CStr(src.Cells(sr, sPOAM).Value))\n                If srcKey = "" And sFinding > 0 Then srcKey = Trim$(CStr(src.Cells(sr, sFinding).Value))\n                If srcKey = key Then\n                    If cStatus > 0 And sStatus > 0 Then ws.Cells(r, cStatus).Value = src.Cells(sr, sStatus).Value\n                    If cJust > 0 And sJust > 0 Then ws.Cells(r, cJust).Value = src.Cells(sr, sJust).Value\n                    If cAssign > 0 And sAssign > 0 Then ws.Cells(r, cAssign).Value = src.Cells(sr, sAssign).Value\n                    If cMile > 0 And sMile > 0 Then ws.Cells(r, cMile).Value = src.Cells(sr, sMile).Value\n                    If cAdmin > 0 And sAdmin > 0 Then ws.Cells(r, cAdmin).Value = src.Cells(sr, sAdmin).Value\n                    If cActual > 0 And sActual > 0 Then ws.Cells(r, cActual).Value = src.Cells(sr, sActual).Value\n                    If cTarget > 0 And sTarget > 0 Then ws.Cells(r, cTarget).Value = src.Cells(sr, sTarget).Value\n                    Exit For\n                End If\n            Next sr\n        End If\n    Next r\nEnd Sub\nPublic Sub FORGE_V25_RestoreManualState()\n    Dim ws As Worksheet, src As Worksheet, nm As Variant\n    On Error GoTo CleanFail\n    Set src = ThisWorkbook.Worksheets("Manual State")\n    For Each nm In Array("Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline")\n        Set ws = Nothing: On Error Resume Next: Set ws = ThisWorkbook.Worksheets(CStr(nm)): On Error GoTo 0\n        RestoreManualStateToSheet ws, src\n    Next nm\n    Exit Sub\nCleanFail:\n    MsgBox "FORGE V25 Restore Manual State failed: " & Err.Description, vbExclamation, "FORGE V25"\nEnd Sub\nPublic Sub FORGE_V25_RefreshAll()\n    On Error GoTo CleanFail\n    Application.ScreenUpdating=False: Application.EnableEvents=False\n    FORGE_V25_SaveManualState\n    FORGE_V25_ShowOperatorTabs\n    ThisWorkbook.RefreshAll\n    Application.CalculateUntilAsyncQueriesDone\n    FORGE_V25_RestoreManualState\n    Dim nm As Variant, ws As Worksheet\n    For Each nm In Array("Vulnerability POAM","Compliance POAM","Application POAM","Compliance Baseline")\n        Set ws=Nothing: On Error Resume Next: Set ws=ThisWorkbook.Worksheets(CStr(nm)): On Error GoTo 0\n        If Not ws Is Nothing Then ResetFilters ws\n    Next nm\n    FORGE_V25_ApplyVisualsSilent\n    FORGE_V25_HideSupportTabs\n    Application.EnableEvents=True: Application.ScreenUpdating=True\n    MsgBox "FORGE V25 refresh completed. Review Executive Summary routing integrity: Needs Classification and Route Exceptions should be zero or explicitly explained.", vbInformation, "FORGE V25"\n    Exit Sub\nCleanFail:\n    Application.EnableEvents=True: Application.ScreenUpdating=True\n    MsgBox "FORGE V25 refresh failed: " & Err.Description, vbExclamation, "FORGE V25"\nEnd Sub\nPublic Sub FORGE_V25_ReapplyColors()\n    Application.ScreenUpdating=False\n    FORGE_V25_ApplyVisualsSilent\n    Application.ScreenUpdating=True\n    MsgBox "FORGE V25 table doctrine, alignment, colors, dropdowns, and hidden trace columns reapplied.", vbInformation, "FORGE V25"\nEnd Sub\nPublic Sub FORGE_V25_HideSupportTabs()\n    Dim ws As Worksheet\n    For Each ws In ThisWorkbook.Worksheets\n        If IsSupportSheet(ws.Name) Then ws.Visible=xlSheetHidden\n        If IsOperatorSheet(ws.Name) Then ws.Visible=xlSheetVisible\n    Next ws\nEnd Sub\nPublic Sub FORGE_V25_UnhideSupportTabs()\n    Dim ws As Worksheet\n    For Each ws In ThisWorkbook.Worksheets\n        If IsSupportSheet(ws.Name) Then ws.Visible=xlSheetVisible\n        If IsOperatorSheet(ws.Name) Then ws.Visible=xlSheetVisible\n    Next ws\nEnd Sub\nPrivate Sub DeleteTableRows(ByVal sheetName As String)\n    Dim ws As Worksheet, lo As ListObject\n    Set ws=Nothing: On Error Resume Next: Set ws=ThisWorkbook.Worksheets(sheetName): On Error GoTo 0\n    If ws Is Nothing Then Exit Sub\n    For Each lo In ws.ListObjects\n        On Error Resume Next\n        If Not lo.DataBodyRange Is Nothing Then\n            If lo.SourceType = 3 Then\n                lo.DataBodyRange.ClearContents\n            Else\n                lo.DataBodyRange.Delete\n            End If\n        End If\n        On Error GoTo 0\n    Next lo\nEnd Sub\nPublic Sub FORGE_V25_ClearCurrentRun()\n    Dim nm As Variant, ans As Integer\n    ans=MsgBox("Delete all current-run PQ/output rows while preserving Compliance Baseline and Baseline Seed?",vbYesNo+vbExclamation,"FORGE V25 Clear Current Run")\n    If ans<>vbYes Then Exit Sub\n    Application.ScreenUpdating=False: Application.EnableEvents=False\n    FORGE_V25_UnhideSupportTabs\n    For Each nm In Array("Raw Source","Normalized Source","Needs Classification","Route Reconciliation","Vulnerability POAM","Compliance POAM","Application POAM")\n        DeleteTableRows CStr(nm)\n    Next nm\n    FORGE_V25_ApplyVisualsSilent\n    FORGE_V25_HideSupportTabs\n    Application.EnableEvents=True: Application.ScreenUpdating=True\n    MsgBox "Current-run table rows deleted. Compliance Baseline and Baseline Seed preserved. Queries & Connections may continue to display last-refresh counts; those counts are Excel connection metadata, not retained table rows.",vbInformation,"FORGE V25"\nEnd Sub\nPublic Sub FORGE_V25_SanitizeAll()\n    Dim nm As Variant, ans As Integer\n    ans=MsgBox("Delete ALL FORGE V25 table rows including Compliance Baseline and Baseline Seed? Use only on a disposable sanitization copy.",vbYesNo+vbCritical,"FORGE V25 Sanitize All")\n    If ans<>vbYes Then Exit Sub\n    Application.ScreenUpdating=False: Application.EnableEvents=False\n    FORGE_V25_UnhideSupportTabs\n    For Each nm In Array("Raw Source","Normalized Source","Needs Classification","Route Reconciliation","Executive Summary Source","Vulnerability POAM","Compliance POAM","Application POAM","Compliance Baseline","Baseline Seed","Manual State")\n        DeleteTableRows CStr(nm)\n    Next nm\n    FORGE_V25_ApplyVisualsSilent\n    FORGE_V25_HideSupportTabs\n    Application.EnableEvents=True: Application.ScreenUpdating=True\n    MsgBox "All FORGE V25 table rows deleted from this workbook copy.",vbInformation,"FORGE V25"\nEnd Sub\nPublic Sub FORGE_RefreshAll(): FORGE_LitePromoteBaselineSeed: FORGE_V25_RefreshAll: End Sub\nPublic Sub FORGE_ReapplyValidationsAndLiveColors(): FORGE_V25_ReapplyColors: End Sub\nPublic Sub FORGE_ColorFix(): FORGE_V25_ReapplyColors: End Sub\nPublic Sub FORGE_ClearWorkbookForProd(): FORGE_V25_ClearCurrentRun: End Sub\nPublic Sub FORGE_HideSupportTabs(): FORGE_V25_HideSupportTabs: End Sub\nPublic Sub FORGE_UnhideSupportTabs(): FORGE_V25_UnhideSupportTabs: End Sub\n\n\' Public controlled-cell painter used by ThisWorkbook live edit events.\nPublic Sub FORGE_ColorControlledCell(ByVal c As Range)\n    On Error Resume Next\n    PaintValue c\n    On Error GoTo 0\nEnd Sub\n\n\' Copy Compliance Baseline into Baseline Seed by column name before PQ evaluates.\n\' LITE continuity keys are POAMRowKey first and FindingKey second. ManualStateKey is not used.\nPublic Sub FORGE_LitePromoteBaselineSeed()\n    On Error GoTo CleanFail\n    Dim wsSrc As Worksheet, wsDst As Worksheet\n    Dim loSrc As ListObject, loDst As ListObject\n    Dim srcRow As ListRow, dstRow As ListRow\n    Dim headers As Variant, h As Variant\n    Set wsSrc = ThisWorkbook.Worksheets("Compliance Baseline")\n    Set wsDst = ThisWorkbook.Worksheets("Baseline Seed")\n    Set loSrc = wsSrc.ListObjects("tblComplianceBaseline")\n    Set loDst = wsDst.ListObjects("tblBaselineSeed")\n    If Not loDst.DataBodyRange Is Nothing Then loDst.DataBodyRange.Delete\n    headers = Array("Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","Cross Reference","Scanner Result","Scanner Result Validation","Status","Justification","Host (IP)","Admin Comments/Evidence","FindingKey","POAMRowKey","EvidenceVariantKeyList","SourceRowCount","LifecycleState")\n    If loSrc.DataBodyRange Is Nothing Then Exit Sub\n    For Each srcRow In loSrc.ListRows\n        Set dstRow = loDst.ListRows.Add\n        For Each h In headers\n            dstRow.Range.Cells(1, loDst.ListColumns(CStr(h)).Index).Value = srcRow.Range.Cells(1, loSrc.ListColumns(CStr(h)).Index).Value\n        Next h\n    Next srcRow\n    Exit Sub\nCleanFail:\n    Err.Raise vbObjectError + 2501, "FORGE_LitePromoteBaselineSeed", "Baseline Seed promotion failed. Header mapping or table binding is invalid: " & Err.Description\nEnd Sub\n\n\' FORGE Lite V25 aliases. All aliases are wired; no silent stubs are allowed.\nPublic Sub FORGE_LiteRefreshAll(): FORGE_LitePromoteBaselineSeed: FORGE_V25_RefreshAll: End Sub\nPublic Sub FORGE_LiteReapplyColors(): FORGE_V25_ReapplyColors: End Sub\nPublic Sub FORGE_LiteClearCurrentRun(): FORGE_V25_ClearCurrentRun: End Sub\nPublic Sub FORGE_LiteSanitizeAll(): FORGE_V25_SanitizeAll: End Sub\nPublic Sub FORGE_LiteHideSupportTabs(): FORGE_V25_HideSupportTabs: End Sub\nPublic Sub FORGE_LiteUnhideSupportTabs(): FORGE_V25_UnhideSupportTabs: End Sub\nPublic Sub FORGE_SaveManualState(): FORGE_V25_SaveManualState: End Sub\nPublic Sub FORGE_LiteSaveManualState(): FORGE_V25_SaveManualState: End Sub\nPublic Sub FORGE_RestoreManualState(): FORGE_V25_RestoreManualState: End Sub\nPublic Sub FORGE_LiteRestoreManualState(): FORGE_V25_RestoreManualState: End Sub\n\n\' Disabled by doctrine: a generated workbook must arrive with verified native bindings.\nPublic Sub FORGE_SetupLoadTo()\n    MsgBox "DISABLED BY FORGE LITE DOCTRINE. Load To bindings must be created during Windows Excel COM PreBake and pass the package/binding gate. Rebuild the workbook; do not convert this file in place.", vbCritical, "FORGE Lite"\nEnd Sub\n'
+    return 'Option Explicit\nPrivate Function IsSupportSheet(ByVal nm As String) As Boolean\n    IsSupportSheet = (nm = "Executive Summary Source" Or nm = "Route Reconciliation" Or nm = "Baseline Seed" Or nm = "Manual State" Or nm = "Lite Config" Or nm = "Raw Source" Or nm = "Normalized Source" Or nm = "Color Matrix" Or nm = "Dropdown Selections")\nEnd Function\nPrivate Function IsOperatorSheet(ByVal nm As String) As Boolean\n    IsOperatorSheet = (nm = "Executive Summary" Or nm = "Vulnerability POAM" Or nm = "Compliance POAM" Or nm = "Application POAM" Or nm = "Compliance Baseline")\nEnd Function\nPrivate Function HeaderColumn(ByVal ws As Worksheet, ByVal headerText As String) As Long\n    Dim c As Range\n    HeaderColumn = 0\n    For Each c In ws.Rows(1).Cells\n        If Len(CStr(c.Value)) = 0 And c.Column > ws.UsedRange.Columns.Count + 8 Then Exit For\n        If Trim$(CStr(c.Value)) = headerText Then HeaderColumn = c.Column: Exit Function\n    Next c\nEnd Function\nPrivate Function LastTableRow(ByVal ws As Worksheet) As Long\n    On Error Resume Next\n    If ws.ListObjects.Count > 0 Then LastTableRow = ws.ListObjects(1).Range.Row + ws.ListObjects(1).Range.Rows.Count - 1 Else LastTableRow = ws.Cells(ws.Rows.Count,1).End(xlUp).Row\n    If LastTableRow < 1 Then LastTableRow = 1\nEnd Function\nPrivate Sub AddListValidation(ByVal rng As Range, ByVal valuesCsv As String)\n    If rng Is Nothing Then Exit Sub\n    On Error Resume Next\n    rng.Validation.Delete\n    rng.Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:=valuesCsv\n    rng.Validation.IgnoreBlank = True: rng.Validation.InCellDropdown = True\n    On Error GoTo 0\nEnd Sub\nPrivate Sub PaintValue(ByVal c As Range)\n    Dim v As String: v = UCase$(Trim$(CStr(c.Value)))\n    If Len(v)=0 Then Exit Sub\n    c.Interior.Pattern = xlSolid\n    Select Case v\n        Case "CRITICAL","HIGH","CAT I","OPEN","OPEN (NEW)","DUE SOON": c.Interior.Color=RGB(192,0,0): c.Font.Color=RGB(255,255,255)\n        Case "OVERDUE": c.Interior.Color=RGB(128,0,0): c.Font.Color=RGB(255,255,255)\n        Case "MEDIUM","CAT II","IN PROGRESS","NEAR DUE": c.Interior.Color=RGB(255,192,0): c.Font.Color=RGB(0,0,0)\n        Case "LOW","CAT III","CLOSED","PASSED","ON TRACK","PASS","LOADED": c.Interior.Color=RGB(112,173,71): c.Font.Color=RGB(0,0,0)\n        Case "INFO": c.Interior.Color=RGB(157,195,230): c.Font.Color=RGB(0,0,0)\n        Case "UNKNOWN","NO DUE DATE","CHECK PQ","NOT LOADED": c.Interior.Color=RGB(166,166,166): c.Font.Color=RGB(0,0,0)\n        Case "TECHNICAL DEPENDENCY": c.Interior.Color=RGB(112,48,160): c.Font.Color=RGB(255,255,255)\n        Case "ACCEPTED RISK": c.Interior.Color=RGB(91,155,213): c.Font.Color=RGB(255,255,255)\n        Case "COMPENSATING CONTROL": c.Interior.Color=RGB(128,100,162): c.Font.Color=RGB(255,255,255)\n        Case "FALSE POSITIVE": c.Interior.Color=RGB(157,195,230): c.Font.Color=RGB(0,0,0)\n        Case "NOT APPLICABLE": c.Interior.Color=RGB(217,217,217): c.Font.Color=RGB(0,0,0)\n        Case "RISK ADJUSTED": c.Interior.Color=RGB(244,177,131): c.Font.Color=RGB(0,0,0)\n    End Select\nEnd Sub\nPrivate Sub ApplyTableDoctrine(ByVal ws As Worksheet)\n    Dim lo As ListObject, c As Range, h As Variant, lastR As Long, col As Long, rng As Range\n    If ws Is Nothing Then Exit Sub\n    lastR = LastTableRow(ws)\n    On Error Resume Next\n    For Each lo In ws.ListObjects\n        lo.TableStyle = "TableStyleMedium2"\n        lo.HeaderRowRange.Interior.Color = RGB(31,78,121)\n        lo.HeaderRowRange.Font.Color = RGB(255,255,255)\n        lo.HeaderRowRange.Font.Bold = True\n        lo.HeaderRowRange.HorizontalAlignment = xlCenter\n        lo.HeaderRowRange.VerticalAlignment = xlCenter\n        lo.HeaderRowRange.WrapText = True\n    Next lo\n    On Error GoTo 0\n    ws.Rows(1).RowHeight = 22\n    For Each c In ws.Rows(1).Cells\n        h = Trim$(CStr(c.Value))\n        If h = "" And c.Column > ws.UsedRange.Columns.Count + 8 Then Exit For\n        col = c.Column\n        Select Case h\n            Case "Plugin Output","Plugin Output / Evidence","RemediationSteps","Milestones and Updates","Admin Comments/Evidence","Synopsis","Compliance Title"\n                ws.Columns(col).ColumnWidth=38\n                If lastR>=2 Then ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).HorizontalAlignment=xlLeft: ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).VerticalAlignment=xlTop: ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).WrapText=True\n            Case "POAM ID","Plugin ID","CVE","Vulnerability Id","Control Reference","Severity","CAT","AssignedTo","Status","Justification","TargetCompletion","LastModified","DueDate","SLAStatus","ActualCompletionDate","SourceRowCount","LifecycleState"\n                ws.Columns(col).ColumnWidth=16\n                If lastR>=2 Then ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).HorizontalAlignment=xlCenter: ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).VerticalAlignment=xlCenter: ws.Range(ws.Cells(2,col),ws.Cells(lastR,col)).WrapText=True\n            Case "Host (IP)","SourceFile","SourcePath","RouteReason": ws.Columns(col).ColumnWidth=28\n            Case Else: ws.Columns(col).ColumnWidth=18\n        End Select\n    Next c\n    For Each h In Array("Status","Justification","Severity","CAT","SLAStatus")\n        col=HeaderColumn(ws,CStr(h))\n        If col>0 And lastR>=2 Then\n            Set rng=ws.Range(ws.Cells(2,col),ws.Cells(lastR,col))\n            Select Case CStr(h)\n                Case "Status": AddListValidation rng,"Open (New),Open,In Progress,Closed"\n                Case "Justification": AddListValidation rng,"PASSED,False Positive,Operational Requirement,Technical Dependency,Accepted Risk,Compensating Control,Not Applicable,Risk Adjusted"\n                Case "Severity": AddListValidation rng,"Critical,High,Medium,Low,Info,Unknown"\n                Case "CAT": AddListValidation rng,"CAT I,CAT II,CAT III,Unknown"\n                Case "SLAStatus": AddListValidation rng,"OVERDUE,Due Soon,Near Due,On Track,No Due Date,Closed"\n            End Select\n            For Each c In rng.Cells: PaintValue c: Next c\n        End If\n    Next h\n    For Each h In Array("FindingKey","POAMRowKey","EvidenceVariantKeyList","EvidenceVariantKey","SourceRowCount")\n        col=HeaderColumn(ws,CStr(h)): If col>0 Then ws.Columns(col).Hidden=True\n    Next h\nEnd Sub\nPrivate Sub ResetFilters(ByVal ws As Worksheet)\n    Dim lo As ListObject\n    On Error Resume Next\n    For Each lo In ws.ListObjects\n        If lo.AutoFilter.FilterMode Then lo.AutoFilter.ShowAllData\n    Next lo\n    On Error GoTo 0\nEnd Sub\nPublic Sub FORGE_V25_ShowOperatorTabs()\n    Dim ws As Worksheet\n    For Each ws In ThisWorkbook.Worksheets\n        If IsOperatorSheet(ws.Name) Then ws.Visible=xlSheetVisible\n    Next ws\nEnd Sub\nPublic Sub FORGE_V25_ApplyVisualsSilent()\n    Dim nm As Variant, ws As Worksheet\n    FORGE_V25_ShowOperatorTabs\n    For Each nm In Array("Vulnerability POAM","Compliance POAM","Application POAM","Compliance Baseline","Needs Classification","Route Reconciliation","Raw Source","Normalized Source","Executive Summary Source")\n        Set ws=Nothing: On Error Resume Next: Set ws=ThisWorkbook.Worksheets(CStr(nm)): On Error GoTo 0\n        If Not ws Is Nothing Then ApplyTableDoctrine ws\n    Next nm\nEnd Sub\nPrivate Sub CaptureManualStateFromSheet(ByVal ws As Worksheet, ByVal tgt As Worksheet, ByRef outRow As Long)\n    Dim lastR As Long, r As Long\n    Dim cHost As Long, cPOAM As Long, cFinding As Long, cEvidence As Long, cStatus As Long, cJust As Long, cAssign As Long, cMile As Long, cAdmin As Long, cActual As Long, cTarget As Long\n    Dim poam As String, finding As String\n    If ws Is Nothing Then Exit Sub\n    lastR = LastTableRow(ws)\n    If lastR < 2 Then Exit Sub\n    cPOAM = HeaderColumn(ws, "POAMRowKey"): cFinding = HeaderColumn(ws, "FindingKey"): cEvidence = HeaderColumn(ws, "EvidenceVariantKeyList"): cHost = HeaderColumn(ws, "Host (IP)")\n    cStatus = HeaderColumn(ws, "Status"): cJust = HeaderColumn(ws, "Justification"): cAssign = HeaderColumn(ws, "AssignedTo")\n    cMile = HeaderColumn(ws, "Milestones and Updates"): cAdmin = HeaderColumn(ws, "Admin Comments/Evidence")\n    cActual = HeaderColumn(ws, "ActualCompletionDate"): cTarget = HeaderColumn(ws, "TargetCompletion")\n    If cPOAM = 0 And cFinding = 0 Then Exit Sub\n    For r = 2 To lastR\n        poam = "": If cPOAM > 0 Then poam = Trim$(CStr(ws.Cells(r, cPOAM).Value))\n        finding = "": If cFinding > 0 Then finding = Trim$(CStr(ws.Cells(r, cFinding).Value))\n        If poam <> "" Or finding <> "" Then\n            outRow = outRow + 1\n            tgt.Cells(outRow, 1).Value = finding\n            tgt.Cells(outRow, 2).Value = poam\n            tgt.Cells(outRow, 3).Value = IIf(cEvidence > 0, CStr(ws.Cells(r, cEvidence).Value), "")\n            tgt.Cells(outRow, 4).Value = IIf(poam <> "", poam, finding)\n            tgt.Cells(outRow, 5).Value = IIf(cStatus > 0, CStr(ws.Cells(r, cStatus).Value), "")\n            tgt.Cells(outRow, 6).Value = IIf(cJust > 0, CStr(ws.Cells(r, cJust).Value), "")\n            tgt.Cells(outRow, 7).Value = IIf(cAssign > 0, CStr(ws.Cells(r, cAssign).Value), "")\n            tgt.Cells(outRow, 8).Value = IIf(cMile > 0, CStr(ws.Cells(r, cMile).Value), "")\n            tgt.Cells(outRow, 9).Value = IIf(cAdmin > 0, CStr(ws.Cells(r, cAdmin).Value), "")\n            tgt.Cells(outRow, 10).Value = IIf(cActual > 0, CStr(ws.Cells(r, cActual).Value), "")\n            tgt.Cells(outRow, 11).Value = IIf(cTarget > 0, CStr(ws.Cells(r, cTarget).Value), "")\n            tgt.Cells(outRow, 12).Value = Now\n            tgt.Cells(outRow, 13).Value = ws.Name\n            tgt.Cells(outRow, 14).Value = Now\n            If cHost > 0 Then tgt.Cells(outRow, 15).Value = ws.Cells(r, cHost).Value\n        End If\n    Next r\nEnd Sub\nPublic Sub FORGE_V25_SaveManualState()\n    Dim ws As Worksheet, tgt As Worksheet, outRow As Long, lo As ListObject\n    On Error GoTo CleanFail\n    Set tgt = ThisWorkbook.Worksheets("Manual State")\n    DeleteTableRows "Manual State"\n    outRow = 1\n    Dim nm As Variant\n    For Each nm In Array("Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline")\n        Set ws = Nothing: On Error Resume Next: Set ws = ThisWorkbook.Worksheets(CStr(nm)): On Error GoTo 0\n        CaptureManualStateFromSheet ws, tgt, outRow\n    Next nm\n    If tgt.ListObjects.Count = 0 And outRow >= 2 Then\n        Set lo = tgt.ListObjects.Add(xlSrcRange, tgt.Range(tgt.Cells(1, 1), tgt.Cells(outRow, 15)), , xlYes)\n        lo.Name = "tblManualState"\n        lo.TableStyle = "TableStyleMedium2"\n    ElseIf tgt.ListObjects.Count > 0 And outRow >= 2 Then\n        Set lo = tgt.ListObjects(1)\n        lo.Resize tgt.Range(lo.Range.Cells(1, 1), tgt.Cells(outRow, lo.Range.Columns.Count))\n    End If\n    Exit Sub\nCleanFail:\n    MsgBox "FORGE V25 Save Manual State failed: " & Err.Description, vbExclamation, "FORGE V25"\nEnd Sub\nPrivate Sub RestoreManualStateToSheet(ByVal ws As Worksheet, ByVal src As Worksheet)\n    Dim lastR As Long, r As Long, srcLastR As Long, sr As Long, key As String, srcKey As String\n    Dim cPOAM As Long, cFinding As Long, cStatus As Long, cJust As Long, cAssign As Long, cMile As Long, cAdmin As Long, cActual As Long, cTarget As Long\n    Dim sPOAM As Long, sFinding As Long, sStatus As Long, sJust As Long, sAssign As Long, sMile As Long, sAdmin As Long, sActual As Long, sTarget As Long\n    If ws Is Nothing Or src Is Nothing Then Exit Sub\n    lastR = LastTableRow(ws): srcLastR = LastTableRow(src)\n    If lastR < 2 Or srcLastR < 2 Then Exit Sub\n    cPOAM = HeaderColumn(ws, "POAMRowKey"): cFinding = HeaderColumn(ws, "FindingKey")\n    cStatus = HeaderColumn(ws, "Status"): cJust = HeaderColumn(ws, "Justification"): cAssign = HeaderColumn(ws, "AssignedTo")\n    cMile = HeaderColumn(ws, "Milestones and Updates"): cAdmin = HeaderColumn(ws, "Admin Comments/Evidence")\n    cActual = HeaderColumn(ws, "ActualCompletionDate"): cTarget = HeaderColumn(ws, "TargetCompletion")\n    sPOAM = HeaderColumn(src, "POAMRowKey"): sFinding = HeaderColumn(src, "FindingKey")\n    sStatus = HeaderColumn(src, "Status"): sJust = HeaderColumn(src, "Justification"): sAssign = HeaderColumn(src, "AssignedTo")\n    sMile = HeaderColumn(src, "Milestones and Updates"): sAdmin = HeaderColumn(src, "Admin Comments/Evidence")\n    sActual = HeaderColumn(src, "ActualCompletionDate"): sTarget = HeaderColumn(src, "TargetCompletion")\n    If cPOAM = 0 And cFinding = 0 Then Exit Sub\n    For r = 2 To lastR\n        key = "": If cPOAM > 0 Then key = Trim$(CStr(ws.Cells(r, cPOAM).Value))\n        If key = "" And cFinding > 0 Then key = Trim$(CStr(ws.Cells(r, cFinding).Value))\n        If key <> "" Then\n            For sr = 2 To srcLastR\n                srcKey = "": If sPOAM > 0 Then srcKey = Trim$(CStr(src.Cells(sr, sPOAM).Value))\n                If srcKey = "" And sFinding > 0 Then srcKey = Trim$(CStr(src.Cells(sr, sFinding).Value))\n                If srcKey = key Then\n                    If cStatus > 0 And sStatus > 0 Then ws.Cells(r, cStatus).Value = src.Cells(sr, sStatus).Value\n                    If cJust > 0 And sJust > 0 Then ws.Cells(r, cJust).Value = src.Cells(sr, sJust).Value\n                    If cAssign > 0 And sAssign > 0 Then ws.Cells(r, cAssign).Value = src.Cells(sr, sAssign).Value\n                    If cMile > 0 And sMile > 0 Then ws.Cells(r, cMile).Value = src.Cells(sr, sMile).Value\n                    If cAdmin > 0 And sAdmin > 0 Then ws.Cells(r, cAdmin).Value = src.Cells(sr, sAdmin).Value\n                    If cActual > 0 And sActual > 0 Then ws.Cells(r, cActual).Value = src.Cells(sr, sActual).Value\n                    If cTarget > 0 And sTarget > 0 Then ws.Cells(r, cTarget).Value = src.Cells(sr, sTarget).Value\n                    Exit For\n                End If\n            Next sr\n        End If\n    Next r\nEnd Sub\nPublic Sub FORGE_V25_RestoreManualState()\n    Dim ws As Worksheet, src As Worksheet, nm As Variant\n    On Error GoTo CleanFail\n    Set src = ThisWorkbook.Worksheets("Manual State")\n    For Each nm In Array("Vulnerability POAM", "Compliance POAM", "Application POAM", "Compliance Baseline")\n        Set ws = Nothing: On Error Resume Next: Set ws = ThisWorkbook.Worksheets(CStr(nm)): On Error GoTo 0\n        RestoreManualStateToSheet ws, src\n    Next nm\n    Exit Sub\nCleanFail:\n    MsgBox "FORGE V25 Restore Manual State failed: " & Err.Description, vbExclamation, "FORGE V25"\nEnd Sub\nPublic Sub FORGE_V25_RefreshAll()\n    On Error GoTo CleanFail\n    Application.ScreenUpdating=False: Application.EnableEvents=False\n    FORGE_V25_SaveManualState\n    FORGE_V25_ShowOperatorTabs\n    ThisWorkbook.RefreshAll\n    Application.CalculateUntilAsyncQueriesDone\n    FORGE_V25_RestoreManualState\n    Dim nm As Variant, ws As Worksheet\n    For Each nm In Array("Vulnerability POAM","Compliance POAM","Application POAM","Compliance Baseline")\n        Set ws=Nothing: On Error Resume Next: Set ws=ThisWorkbook.Worksheets(CStr(nm)): On Error GoTo 0\n        If Not ws Is Nothing Then ResetFilters ws\n    Next nm\n    FORGE_V25_ApplyVisualsSilent\n    FORGE_V25_HideSupportTabs\n    Application.EnableEvents=True: Application.ScreenUpdating=True\n    MsgBox "FORGE V25 refresh completed. Review Executive Summary routing integrity: Needs Classification and Route Exceptions should be zero or explicitly explained.", vbInformation, "FORGE V25"\n    Exit Sub\nCleanFail:\n    Application.EnableEvents=True: Application.ScreenUpdating=True\n    MsgBox "FORGE V25 refresh failed: " & Err.Description, vbExclamation, "FORGE V25"\nEnd Sub\nPublic Sub FORGE_V25_ReapplyColors()\n    Application.ScreenUpdating=False\n    FORGE_V25_ApplyVisualsSilent\n    Application.ScreenUpdating=True\n    MsgBox "FORGE V25 table doctrine, alignment, colors, dropdowns, and hidden trace columns reapplied.", vbInformation, "FORGE V25"\nEnd Sub\nPublic Sub FORGE_V25_HideSupportTabs()\n    Dim ws As Worksheet\n    For Each ws In ThisWorkbook.Worksheets\n        If IsSupportSheet(ws.Name) Then ws.Visible=xlSheetHidden\n        If IsOperatorSheet(ws.Name) Then ws.Visible=xlSheetVisible\n    Next ws\nEnd Sub\nPublic Sub FORGE_V25_UnhideSupportTabs()\n    Dim ws As Worksheet\n    For Each ws In ThisWorkbook.Worksheets\n        If IsSupportSheet(ws.Name) Then ws.Visible=xlSheetVisible\n        If IsOperatorSheet(ws.Name) Then ws.Visible=xlSheetVisible\n    Next ws\nEnd Sub\nPrivate Sub DeleteTableRows(ByVal sheetName As String)\n    Dim ws As Worksheet, lo As ListObject\n    Set ws=Nothing: On Error Resume Next: Set ws=ThisWorkbook.Worksheets(sheetName): On Error GoTo 0\n    If ws Is Nothing Then Exit Sub\n    For Each lo In ws.ListObjects\n        On Error Resume Next\n        If Not lo.DataBodyRange Is Nothing Then\n            If lo.SourceType = 3 Then\n                lo.DataBodyRange.ClearContents\n            Else\n                lo.DataBodyRange.Delete\n            End If\n        End If\n        On Error GoTo 0\n    Next lo\nEnd Sub\nPublic Sub FORGE_V25_ClearCurrentRun()\n    Dim nm As Variant, ans As Integer\n    ans=MsgBox("Delete all current-run PQ/output rows while preserving Compliance Baseline and Baseline Seed?",vbYesNo+vbExclamation,"FORGE V25 Clear Current Run")\n    If ans<>vbYes Then Exit Sub\n    Application.ScreenUpdating=False: Application.EnableEvents=False\n    FORGE_V25_UnhideSupportTabs\n    For Each nm In Array("Raw Source","Normalized Source","Needs Classification","Route Reconciliation","Vulnerability POAM","Compliance POAM","Application POAM")\n        DeleteTableRows CStr(nm)\n    Next nm\n    FORGE_V25_ApplyVisualsSilent\n    FORGE_V25_HideSupportTabs\n    Application.EnableEvents=True: Application.ScreenUpdating=True\n    MsgBox "Current-run table rows deleted. Compliance Baseline and Baseline Seed preserved. Queries & Connections may continue to display last-refresh counts; those counts are Excel connection metadata, not retained table rows.",vbInformation,"FORGE V25"\nEnd Sub\nPublic Sub FORGE_V25_SanitizeAll()\n    Dim nm As Variant, ans As Integer\n    ans=MsgBox("Delete ALL FORGE V25 table rows including Compliance Baseline and Baseline Seed? Use only on a disposable sanitization copy.",vbYesNo+vbCritical,"FORGE V25 Sanitize All")\n    If ans<>vbYes Then Exit Sub\n    Application.ScreenUpdating=False: Application.EnableEvents=False\n    FORGE_V25_UnhideSupportTabs\n    For Each nm In Array("Raw Source","Normalized Source","Needs Classification","Route Reconciliation","Executive Summary Source","Vulnerability POAM","Compliance POAM","Application POAM","Compliance Baseline","Baseline Seed","Manual State")\n        DeleteTableRows CStr(nm)\n    Next nm\n    FORGE_V25_ApplyVisualsSilent\n    FORGE_V25_HideSupportTabs\n    Application.EnableEvents=True: Application.ScreenUpdating=True\n    MsgBox "All FORGE V25 table rows deleted from this workbook copy.",vbInformation,"FORGE V25"\nEnd Sub\nPublic Sub FORGE_RefreshAll(): FORGE_LitePromoteBaselineSeed: FORGE_V25_RefreshAll: End Sub\nPublic Sub FORGE_ReapplyValidationsAndLiveColors(): FORGE_V25_ReapplyColors: End Sub\nPublic Sub FORGE_ColorFix(): FORGE_V25_ReapplyColors: End Sub\nPublic Sub FORGE_ClearWorkbookForProd(): FORGE_V25_ClearCurrentRun: End Sub\nPublic Sub FORGE_HideSupportTabs(): FORGE_V25_HideSupportTabs: End Sub\nPublic Sub FORGE_UnhideSupportTabs(): FORGE_V25_UnhideSupportTabs: End Sub\n\n\' Public controlled-cell painter used by ThisWorkbook live edit events.\nPublic Sub FORGE_ColorControlledCell(ByVal c As Range)\n    On Error Resume Next\n    PaintValue c\n    On Error GoTo 0\nEnd Sub\n\n\' Copy Compliance Baseline into Baseline Seed by column name before PQ evaluates.\n\' LITE continuity keys are POAMRowKey first and FindingKey second. ManualStateKey is not used.\nPublic Sub FORGE_LitePromoteBaselineSeed()\n    On Error GoTo CleanFail\n    Dim wsSrc As Worksheet, wsDst As Worksheet\n    Dim loSrc As ListObject, loDst As ListObject\n    Dim srcRow As ListRow, dstRow As ListRow\n    Dim headers As Variant, h As Variant\n    Set wsSrc = ThisWorkbook.Worksheets("Compliance Baseline")\n    Set wsDst = ThisWorkbook.Worksheets("Baseline Seed")\n    Set loSrc = wsSrc.ListObjects("tblComplianceBaseline")\n    Set loDst = wsDst.ListObjects("tblBaselineSeed")\n    If Not loDst.DataBodyRange Is Nothing Then loDst.DataBodyRange.Delete\n    headers = Array("Plugin ID","Control Reference","Compliance Title","Plugin Output","Severity","CAT","CAT Source Field","CAT Source Value","Cross Reference","Scanner Result","Scanner Result Validation","Status","Justification","Host (IP)","Admin Comments/Evidence","FindingKey","POAMRowKey","EvidenceVariantKeyList","SourceRowCount","LifecycleState")\n    If loSrc.DataBodyRange Is Nothing Then Exit Sub\n    For Each srcRow In loSrc.ListRows\n        Set dstRow = loDst.ListRows.Add\n        For Each h In headers\n            dstRow.Range.Cells(1, loDst.ListColumns(CStr(h)).Index).Value = srcRow.Range.Cells(1, loSrc.ListColumns(CStr(h)).Index).Value\n        Next h\n    Next srcRow\n    Exit Sub\nCleanFail:\n    Err.Raise vbObjectError + 2501, "FORGE_LitePromoteBaselineSeed", "Baseline Seed promotion failed. Header mapping or table binding is invalid: " & Err.Description\nEnd Sub\n\n\' FORGE Lite V25 aliases. All aliases are wired; no silent stubs are allowed.\nPublic Sub FORGE_LiteRefreshAll(): FORGE_LitePromoteBaselineSeed: FORGE_V25_RefreshAll: End Sub\nPublic Sub FORGE_LiteReapplyColors(): FORGE_V25_ReapplyColors: End Sub\nPublic Sub FORGE_LiteClearCurrentRun(): FORGE_V25_ClearCurrentRun: End Sub\nPublic Sub FORGE_LiteSanitizeAll(): FORGE_V25_SanitizeAll: End Sub\nPublic Sub FORGE_LiteHideSupportTabs(): FORGE_V25_HideSupportTabs: End Sub\nPublic Sub FORGE_LiteUnhideSupportTabs(): FORGE_V25_UnhideSupportTabs: End Sub\nPublic Sub FORGE_SaveManualState(): FORGE_V25_SaveManualState: End Sub\nPublic Sub FORGE_LiteSaveManualState(): FORGE_V25_SaveManualState: End Sub\nPublic Sub FORGE_RestoreManualState(): FORGE_V25_RestoreManualState: End Sub\nPublic Sub FORGE_LiteRestoreManualState(): FORGE_V25_RestoreManualState: End Sub\n\n\' Disabled by doctrine: a generated workbook must arrive with verified native bindings.\nPublic Sub FORGE_SetupLoadTo()\n    MsgBox "DISABLED BY FORGE LITE DOCTRINE. Load To bindings must be created during Windows Excel COM PreBake and pass the package/binding gate. Rebuild the workbook; do not convert this file in place.", vbCritical, "FORGE Lite"\nEnd Sub\n'
 
 _build_static_workbook_v25_engine = _build_static_workbook_v25_engine
 
@@ -5720,6 +5727,8 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     _es_src = inspect.getsource(_excel_com_embed_inline)
     checks["native_build_checks_live_summary_values"] = "es_check_live_values_com(wb, es_expected)" in _es_src
     checks.update(_a26c_integrity_checks(q))
+    checks.update(_a27c_integrity_checks(_es_wb))  # a27c
+    checks.update(_a27b_integrity_checks(q))
     failed = [k for k,v in checks.items() if isinstance(v,bool) and not v]
     if failed:
         raise RuntimeError("FORGE Lite V25 clean-build integrity gate failed: " + ", ".join(failed))
@@ -6666,6 +6675,2155 @@ def _a26c_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
     return checks
 
 
+# ---------------------------------------------------------------------------
+# a27a (RC2 F1): lifecycle integrity. FORGE never silently attaches one finding's owner, evidence or
+# closure to another finding.
+#   D5  fixed 8-character POAM ID code from the stable identity; Manual State stores the identity and
+#       attaches by ID only when the identity agrees; conflicts are visible ("Conflict - not applied").
+#   B3  MatchStatus reports what Power Query applied: every POAM/Baseline query emits ManualStateRow,
+#       ManualStateLink and ManualStateNotes (hidden); the formula reads them with COUNTIF.
+#   B4  closure validity is separate from scanner state: a rejected closure is never "Closure verified".
+#   D6  no Reopened status; Baseline Seed never drives prod status.
+# Exact rules: docs/LIFECYCLE_RULES_a27a.md. Both lanes implement every rule below.
+# ---------------------------------------------------------------------------
+from collections import Counter as _A27ACounter
+
+A27A_HASH_PRIME = 1099511627689    # 2**40 - 87, prime
+A27A_HASH_BASE = 8191              # prime > 255 (one UTF-16LE byte); h * 8191 + byte < 2**53 (exact in M doubles)
+A27A_CODE_LEN = 8                  # 8 Crockford base32 digits = 40 bits, most significant first
+A27A_ID_PREFIXES = ('VUL-', 'COMP-', 'APP-')
+A27A_CONFLICT = 'Conflict \u2013 not applied'
+A27A_CONFLICT_IDENTITY = 'Conflict \u2013 identity missing, not applied'
+A27A_STILL_DETECTED = 'Still detected \u2013 ID changed'
+A27A_REFRESH = 'Refresh needed'
+A27A_DUP_FLAG = 'Duplicate POAM ID \u2013 Manual State not applied'
+A27A_SEP = '\x1f'                  # legacy finding+host join separator (a26a strips U+001F from every input)
+A27A_HIDDEN = ['ManualStateRow', 'ManualStateLink', 'ManualStateNotes']
+A27A_POAM_NOTE = ('This table is rebuilt on every Refresh All: edits typed here are lost. '
+                  'Record owner, milestones, status and closures in Manual State '
+                  '(copy POAM ID and StableIdentity from this row).')
+A27A_KINDS = (('Vulnerability POAM', 'VUL', False), ('Compliance POAM', 'COMP', True), ('Application POAM', 'APP', False))
+
+# Headers. StableIdentity is visible on the POAM sheets (operators copy it); the three link columns are hidden.
+if 'StableIdentity' not in MANUAL_STATE_HEADERS:
+    MANUAL_STATE_HEADERS.append('StableIdentity')
+for _hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS):
+    if 'StableIdentity' not in _hdrs:
+        _hdrs.insert(_hdrs.index('Flags'), 'StableIdentity')
+for _hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS, BASELINE_HEADERS):
+    for _h in A27A_HIDDEN:
+        if _h not in _hdrs:
+            _hdrs.append(_h)
+A26C_MANUAL_FORMULA_HEADERS[:] = ['MatchKey', 'MatchFingerprint', 'MatchStatus']
+# D6: no Reopened status anywhere (dropdowns, colours, paint list).
+while A26C_STATUS_REOPENED in STATUS_VALUES:
+    STATUS_VALUES.remove(A26C_STATUS_REOPENED)
+_DROPDOWN_LISTS['Status'] = ','.join(STATUS_VALUES)
+while 'Reopened' in LIFECYCLE_VALUES:
+    LIFECYCLE_VALUES.remove('Reopened')
+COLOR.pop('Reopened', None)
+_PAINT_VALUE_COLORS.pop('REOPENED', None)
+_TRACE_COLS.update(A27A_HIDDEN)
+
+
+# ---- 1. POAM ID (Python lane) -----------------------------------------------------------------
+def _a27a_utf16le(text: Any) -> bytes:
+    """The UTF-16LE bytes M's Text.ToBinary(t, TextEncoding.Unicode) gives: .NET turns a lone surrogate
+    into U+FFFD, so this does too (a well-formed pair is kept)."""
+    t = '' if text is None else str(text)
+    return t.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace').encode('utf-16-le')
+
+
+def poam_id_hash(key: Any) -> int:
+    """h = (h * 8191 + byte) mod (2^40 - 87) over the UTF-16LE bytes, from 0. Same as fxPOAMIdCode."""
+    h = 0
+    for x in _a27a_utf16le(key):
+        h = (h * A27A_HASH_BASE + x) % A27A_HASH_PRIME
+    return h
+
+
+def poam_id_code(key: Any) -> str:
+    """Fixed 8 Crockford base32 digits of the hash, most significant first (D5: never grows or shrinks)."""
+    h = poam_id_hash(key)
+    return ''.join(A26C_CROCKFORD[(h >> (5 * i)) & 31] for i in range(A27A_CODE_LEN - 1, -1, -1))
+
+
+def _a27a_plugin_slot(plugin: str, finding_key: str) -> str:
+    """The identity's plugin slot. A row with no Plugin ID (D3 Unclassified) uses NOREF: plus its title (the
+    FindingKey's 5th segment on, '|' written as '/'), so two different unclassified findings never share an ID."""
+    return plugin if plugin else 'NOREF:' + '/'.join(finding_key.split('|')[4:])
+
+
+def poam_stable_identity(row: Dict[str, Any], use_control: bool = False) -> str:
+    """SourceFamily | plugin slot | Control Reference (Compliance only) | norm_output(Plugin Output). Same as the
+    StableIdentity column fxAssignPOAMIds writes."""
+    fk = safe_text(row.get('FindingKey'))
+    control = safe_text(row.get('Control Reference')) if use_control else ''
+    return '|'.join([fk.split('|', 1)[0], _a27a_plugin_slot(safe_text(row.get('Plugin ID')), fk), control,
+                     norm_output(row.get('Plugin Output', ''))])
+
+
+def _a27a_ref_source(r: Dict[str, Any], use_control: bool) -> Any:
+    return r.get('Control Reference') if use_control and safe_text(r.get('Control Reference')) else r.get('Plugin ID')
+
+
+def _a27a_add_flag(flags: Any, flag: str) -> str:
+    f = safe_text(flags)
+    return flag if not f else f + '; ' + flag
+
+
+def assign_stable_poam_ids(rows: List[Dict[str, Any]], prefix: str, use_control: bool = False) -> List[Dict[str, Any]]:
+    """D5: POAM ID = <prefix>-<ref>-<8-character code of the stable identity>. No extension, no rank suffix.
+    Rows that share a POAM ID (same stable identity, or a 40-bit hash collision) are flagged and Manual State
+    attaches to none of them. Sets POAM ID, StableIdentity, _DupId (and Flags on shared IDs)."""
+    for r in rows:
+        sid = poam_stable_identity(r, use_control)
+        r['StableIdentity'] = sid
+        r['POAM ID'] = f'{prefix}-{poam_id_ref(_a27a_ref_source(r, use_control))}-{poam_id_code(sid)}'
+    counts = _A27ACounter(r['POAM ID'] for r in rows)
+    for r in rows:
+        r['_DupId'] = counts[r['POAM ID']] > 1
+        if r['_DupId']:
+            r['Flags'] = _a27a_add_flag(r.get('Flags'), A27A_DUP_FLAG)
+    return rows
+
+
+# ---- 2. Closure validity and lifecycle (Python lane) -------------------------------------------
+def _a27a_closure_reasons(is_compliance: bool, just_upper: str, admin: str, cd_raw: Any, run_date: dt.date) -> List[str]:
+    """Why a closure request is rejected (empty = valid). Same rules as fxPOAMLifecycle and fxClosureReasons."""
+    cd_text = safe_text(cd_raw)
+    cd = parse_date(cd_raw) if cd_text else None
+    reasons = []
+    if is_compliance and just_upper in ('', 'PASSED'):
+        reasons.append('Justification missing or PASSED')
+    if not admin:
+        reasons.append('Admin Comments/Evidence missing')
+    if not cd_text:
+        reasons.append('ClosureDate missing')
+    elif cd is None:
+        reasons.append('ClosureDate is not a date')
+    elif cd > run_date:
+        reasons.append('ClosureDate is in the future')
+    return reasons
+
+
+def a26c_lifecycle(row: Dict[str, Any], is_compliance: bool, run_date: dt.date, new_window_days: int) -> Tuple[str, str]:
+    """(Status, ClosureCheck) for one POAM row (a27a: no Reopened, D6; ASCII upper case). Mirrors fxPOAMLifecycle."""
+    ms = _a26b_ascii_upper(safe_text(row.get('_ManualStatus')))
+    close_req = ms.startswith('CLOSED')
+    just = _a26b_ascii_upper(safe_text(row.get('Justification'))) if is_compliance else ''
+    reasons = _a27a_closure_reasons(is_compliance, just, safe_text(row.get('Admin Comments/Evidence')), row.get('_ClosureDate'), run_date)
+    valid = close_req and not reasons
+    first_obs = row.get('_FirstObserved')
+    last_obs = row.get('_LastObserved')
+    computed = (A26C_STATUS_NEW if first_obs is not None and first_obs >= run_date - dt.timedelta(days=new_window_days)
+                else A26C_STATUS_OPEN)
+    cd = parse_date(row.get('_ClosureDate')) if valid else None
+    not_confirmed = valid and last_obs is not None and last_obs > cd
+    if valid:
+        status = A26C_STATUS_NOT_CONFIRMED if not_confirmed else A26C_STATUS_PENDING
+        check = (A26C_CHECK_NOT_CONFIRMED if not_confirmed
+                 else A26C_CHECK_PENDING_NO_LAST if last_obs is None else A26C_CHECK_PENDING)
+    elif close_req:
+        status, check = computed, A26C_CHECK_REJECTED_PREFIX + '; '.join(reasons)
+    elif ms == 'IN PROGRESS':
+        status, check = A26C_STATUS_IN_PROGRESS, ''
+    elif ms == 'OPEN':
+        status, check = A26C_STATUS_OPEN, ''
+    else:
+        status, check = computed, ''
+    return status, check
+
+
+# ---- 3. Manual State matching (Python lane; same rules as fxResolveManualMatches) ---------------
+def _a27a_excel_len(v: Any) -> int:
+    """Excel LEN of a cell value (UTF-16 units), = M Text.Length(Text.From(v)) for text and whole numbers."""
+    if v is None:
+        return 0
+    if isinstance(v, bool):
+        return 4 if v else 5
+    if isinstance(v, int):
+        return len(str(v))
+    if isinstance(v, float):
+        return len(str(int(v))) if v.is_integer() else len(repr(v))
+    return len(str(v).encode('utf-16-le', 'surrogatepass')) // 2
+
+
+def _a27a_cell_text(v: Any) -> str:
+    if v is None:
+        return ''
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def a27a_fingerprint(m: Dict[str, Any]) -> str:
+    """Identifies a Manual State row's content at the last refresh (raw cells, untrimmed): Excel LEN of
+    POAM ID, StableIdentity, POAMRowKey, ManualStateKey, FindingKey, Host (IP), then the POAM ID itself when
+    it is 1..40 units. Same text in qry_ManualState (_MSFp) and the MatchFingerprint formula."""
+    p = m.get('POAM ID')
+    pl = _a27a_excel_len(p)
+    parts = [pl] + [_a27a_excel_len(m.get(h)) for h in ('StableIdentity', 'POAMRowKey', 'ManualStateKey', 'FindingKey', 'Host (IP)')]
+    return '.'.join(str(x) for x in parts) + '.' + (_a27a_cell_text(p) if 0 < pl <= 40 else '')
+
+
+def _a27a_host_list(v: Any) -> List[str]:
+    return sorted({_a26b_ascii_upper(t.strip()) for t in safe_text(v).split(';') if t.strip()}, key=_a26c_ordinal)
+
+
+def _a27a_ref(v: Any) -> str:
+    return poam_id_ref(v) if safe_text(v) else ''
+
+
+def _a27a_key_identity(key: str, use_control: bool) -> str:
+    """The stable identity a POAMRowKey implies (FindingKey|POAM|norm_output): family|plugin|control|output.
+    Lets rc87-era rows (keys only) follow their finding through severity, CVE and title changes."""
+    pos = key.rfind('|POAM|')
+    if pos < 0:
+        return ''
+    segs = key[:pos].split('|')
+    plug = segs[1] if len(segs) > 1 else ''
+    ref = segs[2] if len(segs) > 2 else ''
+    ctl = ref if (use_control and ref != plug) else ''
+    return '|'.join([segs[0], plug if plug else 'NOREF:' + '/'.join(segs[4:]), ctl, key[pos + 6:]])
+
+
+def _a27a_sid_ref(sid: str, use_control: bool) -> str:
+    segs = sid.split('|')
+    plug = segs[1] if len(segs) > 1 else ''
+    ctl = segs[2] if len(segs) > 2 else ''
+    return _a27a_ref(ctl if use_control and ctl else plug)
+
+
+def _a27a_key_ref(key: str, use_control: bool) -> str:
+    segs = key.split('|')
+    if len(segs) < 2:
+        return ''
+    plug = segs[1]
+    ref = segs[2] if len(segs) > 2 else ''
+    ctl = ref if ref != plug else ''
+    return _a27a_ref(ctl if use_control and ctl else plug)
+
+
+def _a27a_id_ref(pid: str, kind: str) -> str:
+    if not pid.startswith(kind + '-'):
+        return ''
+    a, b = pid.find('-'), pid.rfind('-')
+    return pid[a + 1:b] if b > a else ''
+
+
+def _a27a_check_key_from_sid(sid: str) -> str:
+    return '|'.join((sid.split('|') + ['', '', ''])[:3])
+
+
+def _a27a_check_key_from_key(key: str) -> str:
+    segs = key.split('|')
+    if len(segs) < 3:
+        return ''
+    return '|'.join([segs[0], segs[1], segs[2] if segs[2] != segs[1] else ''])
+
+
+def _a27a_row_check_key(r: Dict[str, Any]) -> str:
+    return '|'.join([safe_text(r.get('FindingKey')).split('|', 1)[0], safe_text(r.get('Plugin ID')), safe_text(r.get('Control Reference'))])
+
+
+def _a27a_base_key(r: Dict[str, Any]) -> str:
+    """The Baseline grouping key (merge_baseline_rows / qry_ComplianceBaseline _BaselineKey)."""
+    return safe_text(r.get('FindingKey')) or '|'.join([safe_text(r.get('Plugin ID')), safe_text(r.get('Control Reference')),
+                                                       safe_text(r.get('Compliance Title'))])
+
+
+def _a27a_uniq(xs: Iterable[str]) -> List[str]:
+    out: List[str] = []
+    for x in xs:
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def _a27a_prep_manual(manual: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out = []
+    for i, m in enumerate(manual):
+        pid = _a26b_ascii_upper(safe_text(m.get('POAM ID')))
+        sid_s = safe_text(m.get('StableIdentity'))
+        key = safe_text(m.get('POAMRowKey')) or safe_text(m.get('ManualStateKey')) or safe_text(m.get('FindingKey'))
+        out.append({'i': i, 'n': i + 1, 'fp': a27a_fingerprint(m), 'pid': pid, 'sid_s': sid_s, 'key': key,
+                    'fk': safe_text(m.get('FindingKey')), 'hs': _a27a_host_list(m.get('Host (IP)')),
+                    'modern': bool(sid_s) or pid.startswith(A27A_ID_PREFIXES),
+                    'ck': _a27a_check_key_from_sid(sid_s) if sid_s else (_a27a_check_key_from_key(key) if key else '')})
+    return out
+
+
+def _a27a_decide(sid: str, has_stored: bool, s_id: List[str], s_sid: List[str], s_key: List[str], s_leg: List[str]) -> Tuple[str, List[str]]:
+    """One Manual State row against one POAM table. A = apply (ID/identity or exact key), L = apply (legacy
+    finding + host), C = conflict, M = conflict: the POAM ID matches but no identity backs it, '' = nothing."""
+    if sid and len(s_sid) > 1:
+        return 'C', s_sid
+    if sid and len(s_sid) == 1:
+        t = s_sid[0]
+        others = [x for x in _a27a_uniq(s_id + s_key) if x != t]
+        return ('C', [t] + others) if others else ('A', [t])
+    if sid and s_id:
+        return 'C', s_id                    # the POAM ID points at a finding with another identity
+    if sid and has_stored and s_key:
+        return 'C', s_key                   # the stored identity disagrees with the row its key points at
+    if not sid and s_id:
+        if not s_key:
+            return 'M', s_id                # D5: an ID is never trusted alone
+        if len(s_id) == 1 and s_key == s_id:
+            return 'A', s_id
+        return 'C', _a27a_uniq(s_id + s_key)
+    if s_key:
+        return ('A', s_key) if len(s_key) == 1 else ('C', s_key)
+    if s_leg:
+        return ('L', s_leg) if len(s_leg) == 1 else ('C', s_leg)
+    return '', []
+
+
+def _a27a_collect(decisions: List[Tuple[Dict[str, Any], Tuple[str, List[str]]]]) -> Dict[str, Dict[str, Any]]:
+    """{target: {row, link, state, notes}}. Two or more rows applying to one target: all become conflicts."""
+    applies = _A27ACounter(t[0] for _ms, (k, t) in decisions if k in ('A', 'L'))
+    res: Dict[str, Dict[str, Any]] = {}
+    for ms, (k, targets) in decisions:
+        if k in ('A', 'L') and applies[targets[0]] > 1:
+            k = 'C'
+        for t in targets:
+            info = res.setdefault(t, {'row': None, 'link': '', 'state': None, 'tokens': set()})
+            if k in ('A', 'L'):
+                info.update(row=ms['n'], link=ms['fp'] + '|' + k, state=ms['i'])
+            elif k:
+                info['tokens'].add((ms['n'], ms['fp'], k))
+    for info in res.values():
+        toks = sorted(info.pop('tokens'), key=lambda x: (x[0], x[2]))
+        info['notes'] = (';' + ';'.join(f'{n}|{fp}|{k}' for n, fp, k in toks) + ';') if toks else ''
+    return res
+
+
+def a27a_resolve_poam(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], kind: str) -> Dict[str, Dict[str, Any]]:
+    """Manual State against one POAM table (kind VUL/COMP/APP), exactly as fxResolveManualMatches."""
+    use_control = kind == 'COMP'
+    by_id: Dict[str, List[str]] = defaultdict(list)
+    by_sid: Dict[str, List[str]] = defaultdict(list)
+    by_pk: Dict[str, List[str]] = defaultdict(list)
+    by_fh: Dict[str, List[str]] = defaultdict(list)
+    by_ref: Dict[str, List[str]] = defaultdict(list)
+    hosts: Dict[str, set] = {}
+    dup = set()
+    for r in rows:
+        pk = safe_text(r.get('POAMRowKey'))
+        rid = _a26b_ascii_upper(safe_text(r.get('POAM ID')))
+        if rid:
+            by_id[rid].append(pk)
+        by_sid[safe_text(r.get('StableIdentity'))].append(pk)
+        by_pk[pk].append(pk)
+        hl = _a27a_host_list(r.get('Host (IP)'))
+        hosts[pk] = set(hl)
+        by_fh[safe_text(r.get('FindingKey')) + A27A_SEP + ';'.join(hl)].append(pk)
+        ref = _a27a_ref(_a27a_ref_source(r, use_control))
+        if ref:
+            by_ref[ref].append(pk)
+        if r.get('_DupId'):
+            dup.add(pk)
+    decisions = []
+    for ms in prep:
+        if not (ms['pid'] or ms['sid_s'] or ms['key']):
+            continue
+        sid = ms['sid_s'] or (_a27a_key_identity(ms['key'], use_control) if ms['key'] else '')
+        s_id = _a27a_uniq(by_id.get(ms['pid'], [])) if ms['pid'] else []
+        s_sid = _a27a_uniq(by_sid.get(sid, [])) if sid else []
+        s_key = _a27a_uniq(by_pk.get(ms['key'], [])) if ms['key'] else []
+        fh = '' if (ms['modern'] or not ms['key'] or not ms['fk'] or not ms['hs']) else ms['fk'] + A27A_SEP + ';'.join(ms['hs'])
+        s_leg = _a27a_uniq(by_fh.get(fh, [])) if fh else []
+        k, t = _a27a_decide(sid, bool(ms['sid_s']), s_id, s_sid, s_key, s_leg)
+        if k in ('A', 'L') and t[0] in dup:
+            k = 'C'
+        if not k:
+            ref = ((_a27a_sid_ref(sid, use_control) if sid else '')
+                   or (_a27a_key_ref(ms['key'], use_control) if ms['key'] else '')
+                   or _a27a_id_ref(ms['pid'], kind))
+            hs = set(ms['hs'])
+            seen = [pk for pk in by_ref.get(ref, []) if not hs or hosts[pk] & hs] if ref else []
+            if seen:
+                k, t = 'S', _a27a_uniq(seen)
+        if k:
+            decisions.append((ms, (k, t)))
+    return _a27a_collect(decisions)
+
+
+def a27a_resolve_baseline(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], open_checks: set, current_keys: set) -> Dict[str, Dict[str, Any]]:
+    """Manual State against the Compliance Baseline (fxResolveBaselineMatches): a row attaches to the passing
+    check with the same family|plugin|control (from its stored identity, else its key) when that check fails
+    nowhere in this scan and the Baseline row comes from this scan. Several Baseline rows -> conflict."""
+    by_ck: Dict[str, List[str]] = defaultdict(list)
+    for r in rows:
+        bk = _a27a_base_key(r)
+        if bk in current_keys:
+            by_ck[_a27a_row_check_key(r)].append(bk)
+    decisions = []
+    for ms in prep:
+        if not (ms['pid'] or ms['sid_s'] or ms['key']):
+            continue
+        ck = ms['ck']
+        if not ck or ck in open_checks:
+            continue
+        c = _a27a_uniq(by_ck.get(ck, []))
+        if c:
+            decisions.append((ms, ('A' if len(c) == 1 else 'C', c)))
+    return _a27a_collect(decisions)
+
+
+def _a27a_overlay_poam(rows: List[Dict[str, Any]], headers: List[str], manual: List[Dict[str, Any]], res: Dict[str, Dict[str, Any]]) -> None:
+    for r in rows:
+        info = res.get(safe_text(r.get('POAMRowKey')))
+        r['_ManualStatus'] = ''
+        r['_ClosureDate'] = None
+        r['ManualStateRow'] = info['row'] if info else None
+        r['ManualStateLink'] = info['link'] if info else ''
+        r['ManualStateNotes'] = info['notes'] if info else ''
+        if not info or info['state'] is None:
+            continue
+        state = manual[info['state']]
+        for field in A26C_MANUAL_CARRY_FIELDS:
+            if field in headers and safe_text(state.get(field)):
+                r[field] = state[field]
+        r['_ManualStatus'] = _a26b_ascii_upper(safe_text(state.get('Status')))
+        r['_ClosureDate'] = state.get('ClosureDate')
+
+
+def _a27a_overlay_baseline(rows: List[Dict[str, Any]], manual: List[Dict[str, Any]], res: Dict[str, Dict[str, Any]], run_date: dt.date) -> None:
+    """B4: scanner state (Status Closed, Justification PASSED) is untouched; ClosureCheck says whether the
+    operator's closure is valid ("Closure verified") or not ("Rejected: <reasons>")."""
+    for r in rows:
+        info = res.get(_a27a_base_key(r))
+        r['ClosureCheck'] = ''
+        r['ManualStateRow'] = info['row'] if info else None
+        r['ManualStateLink'] = info['link'] if info else ''
+        r['ManualStateNotes'] = info['notes'] if info else ''
+        if not info or info['state'] is None:
+            continue
+        st = manual[info['state']]
+        if not _a26b_ascii_upper(safe_text(st.get('Status'))).startswith('CLOSED'):
+            continue
+        if safe_text(st.get('Admin Comments/Evidence')):
+            r['Admin Comments/Evidence'] = st['Admin Comments/Evidence']
+        reasons = _a27a_closure_reasons(True, _a26b_ascii_upper(safe_text(st.get('Justification'))),
+                                        safe_text(r.get('Admin Comments/Evidence')), st.get('ClosureDate'), run_date)
+        r['ClosureCheck'] = A26C_CHECK_VERIFIED if not reasons else A26C_CHECK_REJECTED_PREFIX + '; '.join(reasons)
+
+
+def _a27a_core(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]], manual: List[Dict[str, Any]],
+               run_date: dt.date, new_window_days: int):
+    vuln_rows = [r for r in norm if r.get('ExpectedRoute') == 'Vulnerability POAM' and normalize_status(r.get('Status')) != 'Closed']
+    comp_rows = [r for r in norm if r.get('ExpectedRoute') == 'Compliance POAM' and normalize_status(r.get('Status')) != 'Closed']
+    app_rows = [r for r in norm if r.get('ExpectedRoute') == 'Application POAM' and normalize_status(r.get('Status')) != 'Closed']
+    current_base_rows = [r for r in norm if r.get('ExpectedRoute') == 'Compliance Baseline']
+    # H7 content rule (Dev companion only): a seed check that fails again leaves the Baseline. No status (D6).
+    active_comp_keys = {_v25_baseline_identity(r) for r in comp_rows if _v25_baseline_identity(r)}
+    filtered_seed = [r for r in baseline_seed if _v25_baseline_identity(r) not in active_comp_keys]
+    prep = _a27a_prep_manual(manual)
+    sources = {'Vulnerability POAM': vuln_rows, 'Compliance POAM': comp_rows, 'Application POAM': app_rows}
+    headers_of = {'Vulnerability POAM': VULN_HEADERS, 'Compliance POAM': COMP_HEADERS, 'Application POAM': APP_HEADERS}
+    data: Dict[str, List[Dict[str, Any]]] = {}
+    applied: List[Tuple[Dict[str, Any], int]] = []
+    for sheet, prefix, is_comp in A27A_KINDS:
+        rows = aggregate(sources[sheet], headers_of[sheet], prefix)
+        if sheet == 'Vulnerability POAM':
+            rows = _lite_vuln_ordered(rows)
+        groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for s in sources[sheet]:
+            groups[s['POAMRowKey']].append(s)
+        for r in rows:
+            grp = groups.get(r['POAMRowKey'], [])
+            r['_FirstObserved'] = _a26c_group_date(grp, 'First Observed', min)
+            r['_LastObserved'] = _a26c_group_date(grp, 'Last Observed', max)
+        assign_stable_poam_ids(rows, prefix, use_control=is_comp)
+        res = a27a_resolve_poam(rows, prep, prefix)
+        _a27a_overlay_poam(rows, headers_of[sheet], manual, res)
+        by_pk = {safe_text(r.get('POAMRowKey')): r for r in rows}
+        applied += [(by_pk[t], info['state']) for t, info in res.items() if info['state'] is not None]
+        for r in rows:
+            r['Status'], r['ClosureCheck'] = a26c_lifecycle(r, is_comp, run_date, new_window_days)
+            r['SLAStatus'] = sla_status(r.get('DueDate'), 'Closed' if r['Status'] == A26C_STATUS_PENDING else r['Status'])
+        data[sheet] = rows
+    # Compliance Baseline: this scan's passing checks merged with the seed (Dev); closure checked per D1/B4.
+    current_base = []
+    for r in aggregate(current_base_rows, BASELINE_HEADERS, 'BASE'):
+        rr = dict(r)
+        rr['Status'] = 'Closed'
+        rr['Justification'] = rr.get('Justification') or 'PASSED'
+        current_base.append(rr)
+    baseline = merge_baseline_rows(filtered_seed, current_base)
+    _a26c_current_first(baseline, filtered_seed, current_base, ('Admin Comments/Evidence',))
+    open_checks = {_a27a_row_check_key(r) for r in comp_rows}
+    current_keys = {_a27a_base_key(r) for r in current_base}
+    bres = a27a_resolve_baseline(baseline, prep, open_checks, current_keys)
+    _a27a_overlay_baseline(baseline, manual, bres, run_date)
+    data = {'Source Pivot': norm,
+            'Vulnerability POAM': data['Vulnerability POAM'],
+            'Compliance POAM': data['Compliance POAM'],
+            'Application POAM': data['Application POAM'],
+            'Compliance Baseline': baseline,
+            'Needs Classification': [r for r in norm if r.get('RouteStatus') == 'Needs Classification']}
+    data['Route Reconciliation'] = _a26c_route_reconciliation(norm, data)
+    return data, applied
+
+
+def build_lifecycle_tables(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]],
+                           manual_state: Optional[List[Dict[str, Any]]] = None,
+                           run_date: Optional[dt.date] = None,
+                           new_window_days: int = A26C_NEW_WINDOW_DAYS_DEFAULT) -> Tuple[Dict[str, List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """a27a: stable IDs, lifecycle, closures and Manual State matching (both lanes' rules).
+    Returns (data, Manual State rows). Dev convenience (A11 path): a row applied to a POAM row takes that
+    row's keys, POAM ID and StableIdentity; rows applied to the Baseline keep theirs (M02). The tables are
+    then rebuilt from the rewritten rows, because those are the rows the workbook (and Power Query) sees."""
+    run_date = run_date or dt.date.today()
+    manual = [dict(m) for m in (manual_state or [])]
+    data, applied = _a27a_core(norm, baseline_seed, manual, run_date, new_window_days)
+    changed = False
+    for dest, idx in applied:
+        state = manual[idx]
+        new = {'POAMRowKey': dest.get('POAMRowKey', ''), 'ManualStateKey': dest.get('POAMRowKey', ''),
+               'FindingKey': dest.get('FindingKey', ''), 'Host (IP)': dest.get('Host (IP)', ''),
+               'POAM ID': dest.get('POAM ID', ''), 'StableIdentity': dest.get('StableIdentity', '')}
+        for k, v in new.items():
+            if state.get(k) != v:
+                state[k] = v
+                changed = True
+    if changed:
+        data, _applied = _a27a_core(norm, baseline_seed, manual, run_date, new_window_days)
+    return data, manual
+
+
+def make_tables_lite(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    return build_lifecycle_tables(norm, baseline_seed, [])[0]
+
+
+# ---- 4. Manual State formulas: MatchStatus reads what Power Query applied (B3) -----------------
+def _a27a_esc(x: str) -> str:
+    return f'SUBSTITUTE(SUBSTITUTE(SUBSTITUTE({x},"~","~~"),"*","~*"),"?","~?")'
+
+
+def a26c_manual_state_formulas() -> Dict[str, str]:
+    """MatchKey (hidden helper), MatchFingerprint (hidden helper) and MatchStatus. MatchStatus never re-derives a
+    match: it looks up this row's position and fingerprint in the hidden ManualStateRow / ManualStateLink /
+    ManualStateNotes columns Power Query wrote (COUNTIF on short values, no EXACT across tables)."""
+    this = _a26c_this
+    pid, sid, prk, msk, fk, host = (this('POAM ID'), this('StableIdentity'), this('POAMRowKey'), this('ManualStateKey'),
+                                    this('FindingKey'), this('Host (IP)'))
+    tables = [t for _s, t in A26C_POAM_TABLES]
+    n = '(ROW()-ROW(tblManualState[#Headers]))'
+    F = this('MatchFingerprint')
+
+    def total(term) -> str:
+        return '(' + '+'.join(f'IFERROR({term(t)},0)' for t in tables) + ')'
+
+    def L(x: str) -> str:
+        return f'LEN({x})'
+    fp = (f'{L(pid)}&"."&{L(sid)}&"."&{L(prk)}&"."&{L(msk)}&"."&{L(fk)}&"."&{L(host)}&"."'
+          f'&IF(AND({L(pid)}>0,{L(pid)}<=40),{pid}&"","")')
+    match_key = (f'=IF(LEN({prk})>0,{prk}&"",IF(LEN({msk})>0,{msk}&"",{fk}&""))')
+    applied_a = total(lambda t: f'COUNTIFS({t}[ManualStateRow],{n},{t}[ManualStateLink],{F}&"|A")')
+    applied_l = total(lambda t: f'COUNTIFS({t}[ManualStateRow],{n},{t}[ManualStateLink],{F}&"|L")')
+
+    def tok(k: str) -> str:
+        return total(lambda t: f'COUNTIF({t}[ManualStateNotes],"*;"&{n}&"|"&{F}&"|{k};*")')
+    any_pos = total(lambda t: f'COUNTIF({t}[ManualStateRow],{n})+COUNTIF({t}[ManualStateNotes],"*;"&{n}&"|*")')
+    tpid = f'TRIM({pid}&"")'
+    pid_hit = '(' + '+'.join(f'IFERROR(COUNTIF({t}[POAM ID],{_a27a_esc(tpid)}),0)' for t in tables[:3]) + ')'
+    k = f'TRIM({this("MatchKey")}&"")'
+    kfk = f'IFERROR(LEFT({k},FIND("|POAM|",{k})-1),{k})'
+    key_hit = '(' + '+'.join(f'IFERROR(IF(IFERROR(COUNTIF({t}[FindingKey],{_a27a_esc(kfk)}),1)>0,SUMPRODUCT(--EXACT({t}[POAMRowKey],{k})),0),0)'
+                             for t in tables[:3]) + ')'   # keys never attach on the Baseline
+    blank = f'AND(LEN({tpid})=0,LEN(TRIM({sid}&""))=0,LEN(TRIM({prk}&""))=0,LEN(TRIM({msk}&""))=0,LEN(TRIM({fk}&""))=0)'
+    status = (f'=IF({blank},"",IF({applied_a}>0,"{A26C_MATCHED}",IF({applied_l}>0,"{A26C_MATCHED_FALLBACK}",'
+              f'IF({tok("C")}>0,"{A27A_CONFLICT}",IF({tok("M")}>0,"{A27A_CONFLICT_IDENTITY}",IF({tok("S")}>0,"{A27A_STILL_DETECTED}",'
+              f'IF({any_pos}>0,"{A27A_REFRESH}",IF(AND(LEN({tpid})>0,{pid_hit}>0),"{A27A_REFRESH}",'
+              f'IF(LEN({k})=0,"{A26C_NO_LONGER_DETECTED}",IF({key_hit}>0,"{A27A_REFRESH}","{A26C_NO_LONGER_DETECTED}"))))))))))')
+    return {'MatchKey': match_key, 'MatchFingerprint': '=' + _a27a_esc(fp), 'MatchStatus': status}
+
+
+def a26c_manual_state_check_cells(first_col: int) -> List[Tuple[str, str, str, str]]:
+    """(label cell, label, value cell, formula) for the count block to the right of tblManualState."""
+    lab, val = get_column_letter(first_col), get_column_letter(first_col + 1)
+    ms = 'tblManualState[MatchStatus]'
+
+    def checks(text: str) -> str:
+        return '+'.join(f'IFERROR(COUNTIF({t}[ClosureCheck],"{text}"),0)' for _s, t in A26C_POAM_TABLES[:3])
+    rows = [
+        ('Manual State rows in use', f'SUMPRODUCT(--(LEN({ms})>0))'),
+        ('Reattached to a current row', f'COUNTIF({ms},"{A26C_MATCHED}")+COUNTIF({ms},"{A26C_MATCHED_FALLBACK}")'),
+        ('No longer detected', f'COUNTIF({ms},"{A26C_NO_LONGER_DETECTED}")'),
+        ('Still detected - ID changed (re-link)', f'COUNTIF({ms},"{A27A_STILL_DETECTED}")'),
+        ('Conflict - not applied (fix the row)', f'COUNTIF({ms},"Conflict*")'),
+        ('Refresh needed (edited or sorted since refresh)', f'COUNTIF({ms},"{A27A_REFRESH}")'),
+        ('Closures rejected (all POAMs)', checks('Rejected*')),
+        ('Closures pending verification', checks('Pending verification*')),
+        ('Closures not confirmed', checks(A26C_CHECK_NOT_CONFIRMED)),
+        ('Closures verified (Baseline)', f'IFERROR(COUNTIF(tblComplianceBaseline[ClosureCheck],"{A26C_CHECK_VERIFIED}"),0)'),
+        ('Closures rejected (Baseline)', 'IFERROR(COUNTIF(tblComplianceBaseline[ClosureCheck],"Rejected*"),0)'),
+    ]
+    out = [(f'{lab}1', 'Manual State check: MatchStatus shows what the last Refresh All applied '
+            '(Excel formulas; Power Query never reads these cells)', f'{val}1', '')]
+    for i, (label, formula) in enumerate(rows, start=2):
+        out.append((f'{lab}{i}', label, f'{val}{i}', '=' + formula))
+    return out
+
+
+def _a26c_layout_headers() -> List[str]:
+    return list(MANUAL_STATE_HEADERS) + list(A26C_MANUAL_FORMULA_HEADERS)
+
+
+_a27a_prev_write_manual_state_sheet = _a26c_write_manual_state_sheet
+
+
+def _a26c_write_manual_state_sheet(wb, rows: List[Dict[str, Any]]) -> None:
+    _a27a_prev_write_manual_state_sheet(wb, rows)
+    ws = wb['Manual State']
+    headers = _a26c_layout_headers()
+    ws.column_dimensions[get_column_letter(headers.index('MatchFingerprint') + 1)].hidden = True
+    ws.column_dimensions[get_column_letter(headers.index('MatchStatus') + 1)].width = 34
+
+
+def _a27a_xl_trim(v: Any) -> str:
+    """Excel TRIM(v&""): ASCII spaces only; leading/trailing removed, inner runs collapsed to one."""
+    return ' '.join(p for p in _a27a_cell_text(v).split(' ') if p != '')
+
+
+def manual_state_match_report(manual_rows: List[Dict[str, Any]], data: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """The values the MatchStatus formula shows (Excel semantics: COUNTIF/COUNTIFS case-insensitive,
+    wildcards escaped, EXACT case-sensitive), computed from the hidden columns the lanes wrote.
+    The Dev gate compares these with the native workbook."""
+    tables = [data.get(sheet, []) for sheet, _t in A26C_POAM_TABLES]
+    links: Dict[int, set] = defaultdict(set)
+    rows_used = set()
+    notes = []
+    for rows in tables:
+        for r in rows:
+            n = r.get('ManualStateRow')
+            if n not in (None, ''):
+                rows_used.add(int(n))
+                links[int(n)].add(_a27a_cell_text(r.get('ManualStateLink')).upper())
+            t = _a27a_cell_text(r.get('ManualStateNotes'))
+            if t:
+                notes.append(t.upper())
+    poam_ids = {_a27a_cell_text(r.get('POAM ID')).upper() for rows in tables[:3] for r in rows}
+    fks = [{_a27a_cell_text(r.get('FindingKey')).upper() for r in rows} for rows in tables]
+    prks = [{_a27a_cell_text(r.get('POAMRowKey')) for r in rows} for rows in tables]
+    statuses = []
+    for i, m in enumerate(manual_rows):
+        n = i + 1
+        fp = a27a_fingerprint(m).upper()
+        tpid = _a27a_xl_trim(m.get('POAM ID'))
+        if not tpid and not any(_a27a_xl_trim(m.get(h)) for h in ('StableIdentity', 'POAMRowKey', 'ManualStateKey', 'FindingKey')):
+            statuses.append('')
+            continue
+
+        def tok(kind: str) -> bool:
+            needle = f';{n}|{fp}|{kind};'
+            return any(needle in t for t in notes)
+        if fp + '|A' in links.get(n, set()):
+            statuses.append(A26C_MATCHED)
+        elif fp + '|L' in links.get(n, set()):
+            statuses.append(A26C_MATCHED_FALLBACK)
+        elif tok('C'):
+            statuses.append(A27A_CONFLICT)
+        elif tok('M'):
+            statuses.append(A27A_CONFLICT_IDENTITY)
+        elif tok('S'):
+            statuses.append(A27A_STILL_DETECTED)
+        elif n in rows_used or any(f';{n}|' in t for t in notes):
+            statuses.append(A27A_REFRESH)
+        elif tpid and tpid.upper() in poam_ids:
+            statuses.append(A27A_REFRESH)
+        else:
+            raw_key = next((_a27a_cell_text(m.get(h)) for h in ('POAMRowKey', 'ManualStateKey') if _a27a_excel_len(m.get(h)) > 0),
+                           _a27a_cell_text(m.get('FindingKey')))
+            k = _a27a_xl_trim(raw_key)
+            if not k:
+                statuses.append(A26C_NO_LONGER_DETECTED)
+                continue
+            kfk = k[:k.find('|POAM|')] if '|POAM|' in k else k
+            hit = False
+            for j in range(3):   # the formula checks the three POAM tables (keys never attach on the Baseline)
+                pre = True if len(kfk) > 255 else (kfk.upper() in fks[j])
+                if pre and k in prks[j]:
+                    hit = True
+            statuses.append(A27A_REFRESH if hit else A26C_NO_LONGER_DETECTED)
+    counts = {v: statuses.count(v) for v in (A26C_MATCHED, A26C_MATCHED_FALLBACK, A27A_CONFLICT, A27A_CONFLICT_IDENTITY,
+                                             A27A_STILL_DETECTED, A27A_REFRESH, A26C_NO_LONGER_DETECTED)}
+    counts['reattached'] = counts[A26C_MATCHED] + counts[A26C_MATCHED_FALLBACK]
+    counts['conflicts'] = counts[A27A_CONFLICT] + counts[A27A_CONFLICT_IDENTITY]
+    closure = {}
+    for sheet, _t in A26C_POAM_TABLES:
+        for r in data.get(sheet, []):
+            c = safe_text(r.get('ClosureCheck'))
+            if c:
+                label = 'rejected' if c.startswith(A26C_CHECK_REJECTED_PREFIX) else c
+                closure[label] = closure.get(label, 0) + 1
+    return {'statuses': [s for s in statuses if s], 'aligned_statuses': list(statuses), 'counts': counts, 'closure_checks': closure}
+
+
+# ---- 5. Query-loaded sheets: no editable dropdowns, a note pointing to Manual State (R1 MAJOR-5) --
+def _a27a_note_validation():
+    dv = DataValidation(allow_blank=True, showInputMessage=True, showErrorMessage=False,
+                        promptTitle='Edit in Manual State', prompt=A27A_POAM_NOTE[:255])
+    return dv
+
+
+def add_validations_and_cf(ws, headers: List[str]):
+    """Query-loaded sheets: colour rules and the amber "unrecognized value" rule only; no dropdown (an edit
+    here is lost on the next refresh). Operator columns show an input note pointing to Manual State."""
+    lists = {'Status': STATUS_VALUES, 'Justification': JUSTIFICATION_VALUES, 'Severity': SEVERITY_VALUES, 'CAT': CAT_VALUES, 'SLAStatus': SLA_VALUES}
+    maxrow = max(ws.max_row + 200, 500)
+    note = _a27a_note_validation()
+    ws.add_data_validation(note)
+    for idx, h in enumerate(headers, start=1):
+        col = get_column_letter(idx)
+        if h in lists or h in A26C_MANUAL_CARRY_FIELDS or h == 'POAM ID':
+            note.add(f'{col}2:{col}{maxrow}')
+        if h not in lists:
+            continue
+        vals = lists[h]
+        for val, (fill, font) in COLOR.items():
+            if val in vals:
+                ws.conditional_formatting.add(f'{col}2:{col}{maxrow}', CellIsRule(operator='equal', formula=[f'"{val}"'], fill=PatternFill('solid', fgColor=fill), font=Font(color=font)))
+        first_cell = f'{col}2'
+        fallback = f'=AND({first_cell}<>"",NOT(OR(' + ','.join([f'{first_cell}="{v}"' for v in vals]) + ')))'
+        ws.conditional_formatting.add(f'{col}2:{col}{maxrow}', FormulaRule(formula=[fallback], fill=PatternFill('solid', fgColor='FFF2CC'), font=Font(color='7F6000')))
+
+
+def _a27a_input_note_com(rng) -> None:
+    """COM: an input message (xlValidateInputOnly, no dropdown, any value) pointing to Manual State."""
+    rng.Validation.Delete()
+    added = False
+    for add in (lambda: rng.Validation.Add(0, 1, 1), lambda: rng.Validation.Add(Type=0)):
+        try:
+            add()
+            added = True
+            break
+        except Exception:
+            continue
+    if added:
+        rng.Validation.InputTitle = 'Edit in Manual State'
+        rng.Validation.InputMessage = A27A_POAM_NOTE[:255]
+        rng.Validation.ShowInput = True
+        rng.Validation.ShowError = False
+
+
+def hide_internal_trace_columns(wb: Workbook):
+    trace = {'FindingKey', 'POAMRowKey', 'EvidenceVariantKeyList', 'EvidenceVariantKey', 'SourceRowCount'} | set(A27A_HIDDEN)
+    for ws in wb.worksheets:
+        if ws.max_row < 1:
+            continue
+        for idx, cell in enumerate(ws[1], start=1):
+            if safe_text(cell.value) in trace:
+                ws.column_dimensions[get_column_letter(idx)].hidden = True
+
+
+_a27a_prev_create_base_workbook = create_base_workbook
+
+
+def create_base_workbook(data: Dict[str, List[Dict[str, Any]]], manifest: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], run_id: str, environment: str, system_owner: str, isso_issm: str, baseline_seed: Optional[List[Dict[str, Any]]]=None) -> Workbook:
+    wb = _a27a_prev_create_base_workbook(data, manifest, manual, run_id, environment, system_owner, isso_issm, baseline_seed)
+    from openpyxl.comments import Comment
+    for sheet, _t in A26C_POAM_TABLES:
+        if sheet in wb.sheetnames:
+            wb[sheet]['A1'].comment = Comment(A27A_POAM_NOTE, 'FORGE')
+    return wb
+
+
+def _a26c_post_load_formulas_com(wb, mark=None) -> None:
+    """COM: re-apply the Manual State formula columns (as calculated columns) and the count block, and the
+    "edit in Manual State" note on each query-loaded sheet's first header cell."""
+    try:
+        ws = wb.Worksheets('Manual State')
+        lo = ws.ListObjects('tblManualState')
+        for col_name, formula in a26c_manual_state_formulas().items():
+            rng = lo.ListColumns(col_name).DataBodyRange
+            if rng is not None:
+                rng.Formula = formula
+        first = len(_a26c_layout_headers()) + 2
+        for cell, label, value_cell, formula in a26c_manual_state_check_cells(first):
+            ws.Range(cell).Value = label
+            if formula:
+                ws.Range(value_cell).Formula = formula
+        if mark:
+            mark('A26C_MANUAL_STATE_FORMULAS_DONE')
+    except Exception as exc:
+        if mark:
+            mark('A26C_MANUAL_STATE_FORMULAS_FAIL', error=str(exc))
+        raise RuntimeError('a26c: Manual State formula columns could not be applied: ' + str(exc))
+    for sheet, _t in A26C_POAM_TABLES:
+        try:
+            cell = wb.Worksheets(sheet).Range('A1')
+            try:
+                cell.ClearComments()
+            except Exception:
+                pass
+            cell.AddComment(A27A_POAM_NOTE)
+        except Exception as exc:
+            if mark:
+                mark('A27A_POAM_NOTE_FAIL', sheet=sheet, error=str(exc)[:200])
+
+
+# ---- 6. Power Query lane ------------------------------------------------------------------------
+_A27A_M = {
+    'fxPOAMIdCode': '''(key as any) as text =>
+let
+    // a27a (D5): h = (h * 8191 + byte) mod (2^40 - 87) over the UTF-16LE bytes (R2 B1: bytes, not characters,
+    // so non-BMP text never errors); every intermediate < 2^53. 8 Crockford base32 digits, most significant first.
+    t = if key = null then "" else Text.From(key),
+    P = 1099511627689,
+    b = Binary.ToList(Text.ToBinary(t, TextEncoding.Unicode, false)),
+    h = List.Accumulate(b, 0, (s, x) => Number.Mod(s * 8191 + x, P)),
+    A = "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+    out = Text.Combine(List.Transform({7, 6, 5, 4, 3, 2, 1, 0}, (i) => Text.At(A, Number.Mod(Number.IntegerDivide(h, Number.Power(32, i)), 32))))
+in
+    out''',
+    'fxAssignPOAMIds': '''(t as table, prefix as text, useControl as logical) as table =>
+let
+    // a27a (D5): POAM ID = prefix-ref-code(StableIdentity); fixed length, no collision extension, no rank suffix.
+    WithKey = Table.AddColumn(t, "StableIdentity", each let fk = fxSafeText([FindingKey]), p = fxSafeText([#"Plugin ID"]) in Text.Combine({Text.BeforeDelimiter(fk, "|"), if p <> "" then p else "NOREF:" & Text.Combine(List.Skip(Text.Split(fk, "|"), 4), "/"), if useControl then fxSafeText([#"Control Reference"]) else "", fxNormOutput([#"Plugin Output"])}, "|"), type text),
+    WithId = Table.AddColumn(WithKey, "POAM ID", each prefix & "-" & fxPOAMIdRef(if useControl and fxSafeText([#"Control Reference"]) <> "" then [#"Control Reference"] else [#"Plugin ID"]) & "-" & fxPOAMIdCode([StableIdentity]), type text),
+    // R4 F3: hash once; every later step reads this buffer.
+    Hashed = Table.Buffer(WithId),
+    IdCounts = Table.Group(Hashed, {"POAM ID"}, {{"_IdN", each Table.RowCount(_), Int64.Type}}),
+    DupIds = List.Buffer(Table.SelectRows(IdCounts, each [_IdN] > 1)[#"POAM ID"]),
+    WithDup = Table.AddColumn(Hashed, "_DupId", each List.Contains(DupIds, [#"POAM ID"]), type logical),
+    Flagged = if List.IsEmpty(DupIds) then WithDup
+        else Table.RenameColumns(Table.RemoveColumns(Table.AddColumn(WithDup, "_FlagsA27", each if [_DupId] then (if fxSafeText([Flags]) = "" then "DUP_FLAG" else fxSafeText([Flags]) & "; DUP_FLAG") else [Flags]), {"Flags"}), {{"_FlagsA27", "Flags"}})
+in
+    Flagged''',
+    'fxClosureReasons': '''(isCompliance as logical, justification as any, admin as any, cdRaw as any, runDate as date) as list =>
+let
+    // a27a (B4): why a closure request is rejected (empty list = valid); the rules of fxPOAMLifecycle.
+    just = if isCompliance then fxAsciiUpper(fxSafeText(justification)) else "",
+    a = fxSafeText(admin),
+    cdText = fxSafeText(cdRaw),
+    cd = if cdText = "" then null else fxParseDate(cdRaw)
+in
+    List.Select({
+        if isCompliance and (just = "" or just = "PASSED") then "Justification missing or PASSED" else "",
+        if a = "" then "Admin Comments/Evidence missing" else "",
+        if cdText = "" then "ClosureDate missing" else if cd = null then "ClosureDate is not a date" else if cd > runDate then "ClosureDate is in the future" else ""
+    }, each _ <> "")''',
+    'fxManualDecisionsToTargets': '''(D as table) as table =>
+let
+    // a27a: per-target result of the Manual State decisions. Two rows applying to one target -> both conflicts.
+    E = Table.SelectRows(Table.ExpandListColumn(Table.SelectColumns(D, {"_MSRow", "_MSFp", "_State", "K", "T"}), "T"), each [K] <> "" and [T] <> null),
+    Applies = Table.SelectRows(E, each [K] = "A" or [K] = "L"),
+    Counts = Table.Group(Applies, {"T"}, {{"_n", each Table.RowCount(_), Int64.Type}}),
+    E1 = Table.NestedJoin(E, {"T"}, Counts, {"T"}, "_Cnt", JoinKind.LeftOuter),
+    E2 = Table.AddColumn(E1, "K2", each if ([K] = "A" or [K] = "L") and not Table.IsEmpty([_Cnt]) and [_Cnt]{0}[_n] > 1 then "C" else [K], type text),
+    Applied = Table.SelectRows(E2, each [K2] = "A" or [K2] = "L"),
+    AppliedOut = Table.SelectColumns(Table.AddColumn(Applied, "ManualStateLink", each [_MSFp] & "|" & [K2], type text), {"T", "_MSRow", "ManualStateLink", "_State"}),
+    Tokens = Table.SelectRows(E2, each [K2] = "C" or [K2] = "M" or [K2] = "S"),
+    Notes = Table.Group(Tokens, {"T"}, {{"ManualStateNotes", each let s = Table.Sort(Table.Distinct(Table.SelectColumns(_, {"_MSRow", "_MSFp", "K2"})), {{"_MSRow", Order.Ascending}, {"K2", Order.Ascending}}) in ";" & Text.Combine(List.Transform(List.Zip({s[_MSRow], s[_MSFp], s[K2]}), each Text.From(_{0}) & "|" & _{1} & "|" & _{2}), ";") & ";", type text}}),
+    Keys = Table.Distinct(Table.Combine({Table.SelectColumns(AppliedOut, {"T"}), Table.SelectColumns(Notes, {"T"})})),
+    J1 = Table.NestedJoin(Keys, {"T"}, AppliedOut, {"T"}, "_A", JoinKind.LeftOuter),
+    J2 = Table.NestedJoin(J1, {"T"}, Notes, {"T"}, "_N", JoinKind.LeftOuter),
+    O1 = Table.AddColumn(J2, "ManualStateRow", each if Table.IsEmpty([_A]) then null else [_A]{0}[_MSRow]),
+    O2 = Table.AddColumn(O1, "ManualStateLink", each if Table.IsEmpty([_A]) then null else [_A]{0}[ManualStateLink]),
+    O3 = Table.AddColumn(O2, "Chosen", each if Table.IsEmpty([_A]) then null else [_A]{0}[_State]),
+    O4 = Table.AddColumn(O3, "ManualStateNotes", each if Table.IsEmpty([_N]) then "" else [_N]{0}[ManualStateNotes], type text),
+    Out = Table.RenameColumns(Table.SelectColumns(O4, {"T", "ManualStateRow", "ManualStateLink", "Chosen", "ManualStateNotes"}), {{"T", "Target"}})
+in
+    Out''',
+    'fxResolveManualMatches': '''(Current as table, Manual as table, kind as text) as table =>
+let
+    // a27a (D5): per Manual State row: identity (stored, else implied by its POAMRowKey), checked against the
+    // POAM ID and the key; then the exact key; then the A11 finding + host reattach, never for a row with a
+    // modern ID or a stored identity (M01). Conflicts (C), unverified IDs (M) and still-detected findings (S)
+    // are written as tokens on the rows they involve. Joins only; no per-row table scans.
+    useControl = kind = "COMP",
+    Sep = "#(001F)",
+    HostSig = (v as any) as list => List.Sort(List.Distinct(List.Select(List.Transform(Text.Split(fxSafeText(v), ";"), each fxAsciiUpper(Text.Trim(_))), each _ <> "")), Comparer.Ordinal),
+    Seg = (l as list, i as number) as text => if List.Count(l) > i then l{i} else "",
+    RefOf = (v as any) as text => if fxSafeText(v) = "" then "" else fxPOAMIdRef(v),
+    KeyIdentity = (k as text) as text => if not Text.Contains(k, "|POAM|") then "" else
+        let pos = Text.PositionOf(k, "|POAM|", Occurrence.Last), segs = Text.Split(Text.Start(k, pos), "|"),
+            plug = Seg(segs, 1), ref = Seg(segs, 2), ctl = if useControl and ref <> plug then ref else ""
+        in Text.Combine({segs{0}, if plug <> "" then plug else "NOREF:" & Text.Combine(List.Skip(segs, 4), "/"), ctl, Text.Middle(k, pos + 6)}, "|"),
+    SidRef = (s as text) as text => let segs = Text.Split(s, "|"), plug = Seg(segs, 1), ctl = Seg(segs, 2) in RefOf(if useControl and ctl <> "" then ctl else plug),
+    KeyRef = (k as text) as text => let segs = Text.Split(k, "|") in if List.Count(segs) < 2 then "" else
+        let plug = segs{1}, ref = Seg(segs, 2), ctl = if ref <> plug then ref else "" in RefOf(if useControl and ctl <> "" then ctl else plug),
+    IdRef = (p as text) as text => if not Text.StartsWith(p, kind & "-") then "" else
+        let a = Text.PositionOf(p, "-"), b = Text.PositionOf(p, "-", Occurrence.Last) in if b > a then Text.Middle(p, a + 1, b - a - 1) else "",
+    M1 = Table.AddColumn(Manual, "_State", each _),
+    M2 = Table.AddColumn(M1, "_pid", each fxAsciiUpper(fxSafeText([#"POAM ID"])), type text),
+    M3 = Table.AddColumn(M2, "_sidS", each fxSafeText([StableIdentity]), type text),
+    M4 = Table.AddColumn(M3, "_key", each let pk = fxSafeText([POAMRowKey]), mk = fxSafeText([ManualStateKey]) in if pk <> "" then pk else mk, type text),
+    Active = Table.SelectRows(M4, each [_pid] <> "" or [_sidS] <> "" or [_key] <> ""),
+    M5 = Table.AddColumn(Active, "_sid", each if [_sidS] <> "" then [_sidS] else if [_key] <> "" then KeyIdentity([_key]) else "", type text),
+    M6 = Table.AddColumn(M5, "_modern", each [_sidS] <> "" or Text.StartsWith([_pid], "VUL-") or Text.StartsWith([_pid], "COMP-") or Text.StartsWith([_pid], "APP-"), type logical),
+    M7 = Table.AddColumn(M6, "_hs", each HostSig([#"Host (IP)"]), type list),
+    M8 = Table.AddColumn(M7, "_fhKey", each let fk = fxSafeText([FindingKey]) in if [_modern] or [_key] = "" or fk = "" or List.IsEmpty([_hs]) then "" else fk & Sep & Text.Combine([_hs], ";"), type text),
+    M9 = Table.AddColumn(M8, "_ref", each let r1 = if [_sid] <> "" then SidRef([_sid]) else "", r2 = if r1 <> "" then r1 else if [_key] <> "" then KeyRef([_key]) else "" in if r2 <> "" then r2 else IdRef([_pid]), type text),
+    Slim0 = Table.SelectColumns(Current, {"POAM ID", "POAMRowKey", "FindingKey", "Host (IP)", "StableIdentity", "Plugin ID", "Control Reference", "_DupId"}, MissingField.UseNull),
+    Slim1 = Table.AddColumn(Slim0, "_pk", each fxSafeText([POAMRowKey]), type text),
+    Slim2 = Table.AddColumn(Slim1, "_id", each fxAsciiUpper(fxSafeText([#"POAM ID"])), type text),
+    Slim3 = Table.AddColumn(Slim2, "_sidT", each fxSafeText([StableIdentity]), type text),
+    Slim4 = Table.AddColumn(Slim3, "_hosts", each HostSig([#"Host (IP)"]), type list),
+    Slim5 = Table.AddColumn(Slim4, "_fh", each fxSafeText([FindingKey]) & Sep & Text.Combine([_hosts], ";"), type text),
+    Slim6 = Table.AddColumn(Slim5, "_refT", each RefOf(if useControl and fxSafeText([#"Control Reference"]) <> "" then [#"Control Reference"] else [#"Plugin ID"]), type text),
+    Slim = Table.Buffer(Table.SelectColumns(Slim6, {"_pk", "_id", "_sidT", "_hosts", "_fh", "_refT", "_DupId"})),
+    DupPks = List.Buffer(Table.SelectRows(Slim, each [_DupId] = true)[_pk]),
+    J1 = Table.NestedJoin(M9, {"_pid"}, Table.SelectRows(Slim, each [_id] <> ""), {"_id"}, "_ById", JoinKind.LeftOuter),
+    J2 = Table.NestedJoin(J1, {"_sid"}, Slim, {"_sidT"}, "_BySid", JoinKind.LeftOuter),
+    J3 = Table.NestedJoin(J2, {"_key"}, Slim, {"_pk"}, "_ByKey", JoinKind.LeftOuter),
+    J4 = Table.NestedJoin(J3, {"_fhKey"}, Slim, {"_fh"}, "_ByFH", JoinKind.LeftOuter),
+    J5 = Table.NestedJoin(J4, {"_ref"}, Table.SelectRows(Slim, each [_refT] <> ""), {"_refT"}, "_ByRef", JoinKind.LeftOuter),
+    Pk = (t as table) as list => List.Distinct(Table.Column(t, "_pk")),
+    Pick = (r as record) as record =>
+        let
+            sid = r[_sid],
+            sId = if r[_pid] <> "" then Pk(r[_ById]) else {},
+            sSid = if sid <> "" then Pk(r[_BySid]) else {},
+            sKey = if r[_key] <> "" then Pk(r[_ByKey]) else {},
+            sLeg = if r[_fhKey] <> "" then Pk(r[_ByFH]) else {},
+            hasExact = not List.IsEmpty(sKey),
+            d0 =
+                if sid <> "" and List.Count(sSid) > 1 then [K = "C", T = sSid]
+                else if sid <> "" and List.Count(sSid) = 1 then
+                    (let t = sSid{0}, others = List.RemoveItems(List.Distinct(sId & sKey), {t}) in
+                        if List.IsEmpty(others) then [K = "A", T = {t}] else [K = "C", T = {t} & others])
+                else if sid <> "" and not List.IsEmpty(sId) then [K = "C", T = sId]
+                else if sid <> "" and r[_sidS] <> "" and not List.IsEmpty(sKey) then [K = "C", T = sKey]
+                else if sid = "" and not List.IsEmpty(sId) then
+                    (if List.IsEmpty(sKey) then [K = "M", T = sId]
+                     else if List.Count(sId) = 1 and sKey = sId then [K = "A", T = sId]
+                     else [K = "C", T = List.Distinct(sId & sKey)])
+                else if hasExact then (if List.Count(sKey) = 1 then [K = "A", T = sKey] else [K = "C", T = sKey])
+                else if not List.IsEmpty(sLeg) then (if List.Count(sLeg) = 1 then [K = "L", T = sLeg] else [K = "C", T = sLeg])
+                else [K = "", T = {}],
+            d1 = if (d0[K] = "A" or d0[K] = "L") and List.Contains(DupPks, d0[T]{0}) then [K = "C", T = d0[T]] else d0,
+            seen = if d1[K] <> "" or r[_ref] = "" then {} else
+                List.Distinct(Table.SelectRows(r[_ByRef], each List.IsEmpty(r[_hs]) or List.ContainsAny([_hosts], r[_hs]))[_pk])
+        in
+            if d1[K] = "" and not List.IsEmpty(seen) then [K = "S", T = seen] else d1,
+    Decided = Table.ExpandRecordColumn(Table.AddColumn(J5, "_D", each Pick(_)), "_D", {"K", "T"}),
+    Output = if Table.IsEmpty(Active) then #table({"Target", "ManualStateRow", "ManualStateLink", "Chosen", "ManualStateNotes"}, {})
+        else fxManualDecisionsToTargets(Decided)
+in
+    Output''',
+    'fxResolveBaselineMatches': '''(Current as table, Manual as table, OpenChecks as table) as table =>
+let
+    // a27a (D1/B4): a Manual State row attaches to this scan's passing check with the same family|plugin|control
+    // (stored identity, else its key) when that check fails nowhere in this scan. Several rows -> conflict.
+    CK3 = (s as text) as text => Text.Combine(List.FirstN(Text.Split(s, "|") & {"", "", ""}, 3), "|"),
+    KeyCK = (k as text) as text => let segs = Text.Split(k, "|") in if List.Count(segs) < 3 then "" else Text.Combine({segs{0}, segs{1}, if segs{2} <> segs{1} then segs{2} else ""}, "|"),
+    M1 = Table.AddColumn(Manual, "_State", each _),
+    M2 = Table.AddColumn(M1, "_pid", each fxAsciiUpper(fxSafeText([#"POAM ID"])), type text),
+    M3 = Table.AddColumn(M2, "_sidS", each fxSafeText([StableIdentity]), type text),
+    M4 = Table.AddColumn(M3, "_key", each let pk = fxSafeText([POAMRowKey]), mk = fxSafeText([ManualStateKey]) in if pk <> "" then pk else mk, type text),
+    Active = Table.SelectRows(M4, each [_pid] <> "" or [_sidS] <> "" or [_key] <> ""),
+    M5 = Table.AddColumn(Active, "_ck", each if [_sidS] <> "" then CK3([_sidS]) else if [_key] <> "" then KeyCK([_key]) else "", type text),
+    M6 = Table.SelectRows(M5, each [_ck] <> ""),
+    NotOpen = Table.NestedJoin(M6, {"_ck"}, OpenChecks, {"_CheckKey"}, "_Open", JoinKind.LeftAnti),
+    Cur = Table.SelectRows(Current, each [_HasCurrent] = true),
+    Slim = Table.Buffer(Table.SelectColumns(Table.AddColumn(Cur, "_ckT", each Text.BeforeDelimiter(fxSafeText([FindingKey]), "|") & "|" & fxSafeText([#"Plugin ID"]) & "|" & fxSafeText([#"Control Reference"]), type text), {"_BaselineKey", "_ckT"})),
+    J = Table.NestedJoin(NotOpen, {"_ck"}, Slim, {"_ckT"}, "_ByCk", JoinKind.Inner),
+    Decided = Table.AddColumn(Table.AddColumn(J, "T", each List.Distinct(Table.Column([_ByCk], "_BaselineKey")), type list), "K", each if List.Count([T]) = 1 then "A" else "C", type text),
+    Output = if Table.IsEmpty(Active) then #table({"Target", "ManualStateRow", "ManualStateLink", "Chosen", "ManualStateNotes"}, {})
+        else fxManualDecisionsToTargets(Decided)
+in
+    Output''',
+    'fxOverlayManualState': '''(Current as table, Matches as table) as table =>
+let
+    // a27a: column-wise, no record round trip; carries operator fields from the applied Manual State row and
+    // writes the hidden ManualStateRow / ManualStateLink / ManualStateNotes columns (B3).
+    Names = Table.ColumnNames(Current),
+    Ordered = Table.AddIndexColumn(Current, "_OverlayOrd", 0, 1, Int64.Type),
+    Joined = Table.Buffer(Table.Sort(Table.NestedJoin(Ordered, {"POAMRowKey"}, Matches, {"Target"}, "_Match", JoinKind.LeftOuter), {{"_OverlayOrd", Order.Ascending}})),
+    MRec = List.Buffer(List.Transform(Table.Column(Joined, "_Match"), each if Table.IsEmpty(_) then null else _{0})),
+    MCol = List.Buffer(List.Transform(MRec, each if _ = null then null else _[Chosen])),
+    CarryFields = {"AssignedTo", "Justification", "Milestones and Updates", "Admin Comments/Evidence", "ActualCompletionDate", "TargetCompletion", "LastModified"},
+    Column = (name as text) as list =>
+        let cur = Table.Column(Joined, name)
+        in if List.Contains(CarryFields, name)
+            then List.Transform(List.Zip({MCol, cur}), each let m = _{0}, v = if m = null then null else Record.FieldOrDefault(m, name, null) in if fxSafeText(v) <> "" then v else _{1})
+            else cur,
+    ManualStatus = List.Transform(MCol, each if _ = null then "" else fxAsciiUpper(fxSafeText(Record.FieldOrDefault(_, "Status", "")))),
+    ClosureDate = List.Transform(MCol, each if _ = null then null else Record.FieldOrDefault(_, "ClosureDate", null)),
+    RowCol = List.Transform(MRec, each if _ = null then null else _[ManualStateRow]),
+    LinkCol = List.Transform(MRec, each if _ = null then null else _[ManualStateLink]),
+    NotesCol = List.Transform(MRec, each if _ = null then null else _[ManualStateNotes]),
+    Output = if Table.IsEmpty(Matches) then Current
+        else Table.FromColumns(List.Transform(Names, Column) & {ManualStatus, ClosureDate, RowCol, LinkCol, NotesCol},
+                               Names & {"_ManualStatus", "_ClosureDate", "ManualStateRow", "ManualStateLink", "ManualStateNotes"})
+in
+    Output''',
+    'fxBaselineClosure': '''(Current as table, Matches as table, runDate as date) as table =>
+let
+    // a27a (B4): scanner state stays (Status Closed, Justification PASSED); ClosureCheck says whether the applied
+    // operator closure is valid ("Closure verified") or not ("Rejected: <reasons>"); closure evidence is carried.
+    Ordered = Table.AddIndexColumn(Current, "_BaseOrd", 0, 1, Int64.Type),
+    Joined = Table.Sort(Table.NestedJoin(Ordered, {"_BaselineKey"}, Matches, {"Target"}, "_Match", JoinKind.LeftOuter), {{"_BaseOrd", Order.Ascending}}),
+    WithMR = Table.AddColumn(Joined, "_MR", each if Table.IsEmpty([_Match]) then null else [_Match]{0}),
+    WithM = Table.AddColumn(WithMR, "_M", each if [_MR] = null then null else [_MR][Chosen]),
+    WithClosed = Table.AddColumn(WithM, "_Closed", each [_M] <> null and Text.StartsWith(fxAsciiUpper(fxSafeText(Record.FieldOrDefault([_M], "Status", ""))), "CLOSED"), type logical),
+    WithAdmin = Table.AddColumn(WithClosed, "_Admin", each if [_Closed] and fxSafeText(Record.FieldOrDefault([_M], "Admin Comments/Evidence", "")) <> "" then Record.FieldOrDefault([_M], "Admin Comments/Evidence", "") else [#"Admin Comments/Evidence"]),
+    WithCheck = Table.AddColumn(WithAdmin, "_Check", each if not [_Closed] then "" else
+        let reasons = fxClosureReasons(true, Record.FieldOrDefault([_M], "Justification", null), [_Admin], Record.FieldOrDefault([_M], "ClosureDate", null), runDate)
+        in if List.IsEmpty(reasons) then "Closure verified" else "Rejected: " & Text.Combine(reasons, "; "), type text),
+    WithRow = Table.AddColumn(WithCheck, "_MSRowOut", each if [_MR] = null then null else [_MR][ManualStateRow]),
+    WithLink = Table.AddColumn(WithRow, "_MSLinkOut", each if [_MR] = null then null else [_MR][ManualStateLink]),
+    WithNotes = Table.AddColumn(WithLink, "_MSNotesOut", each if [_MR] = null then null else [_MR][ManualStateNotes]),
+    Removed = Table.RemoveColumns(WithNotes, {"_Match", "_MR", "_M", "_Closed", "_BaseOrd", "Admin Comments/Evidence", "ClosureCheck", "ManualStateRow", "ManualStateLink", "ManualStateNotes"}, MissingField.Ignore),
+    Renamed = Table.RenameColumns(Removed, {{"_Admin", "Admin Comments/Evidence"}, {"_Check", "ClosureCheck"}, {"_MSRowOut", "ManualStateRow"}, {"_MSLinkOut", "ManualStateLink"}, {"_MSNotesOut", "ManualStateNotes"}})
+in
+    Renamed''',
+}
+_A27A_M['fxAssignPOAMIds'] = _A27A_M['fxAssignPOAMIds'].replace('DUP_FLAG', A27A_DUP_FLAG)
+
+
+def _a27a_sub(q: Dict[str, str], name: str, old: str, new: str, count: int = 1) -> None:
+    body = q.get(name, '')
+    n = body.count(old)
+    if n != count:
+        raise RuntimeError(f'a27a: M anchor count {n} != {count} in {name}: {old[:100]!r}')
+    q[name] = body.replace(old, new)
+
+
+_a27a_prev_build_pq_queries = build_pq_queries
+
+
+def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
+    q = dict(_a27a_prev_build_pq_queries(input_dir, baseline_book))
+    # Functions replaced or added (the query order keeps a26c's; new functions follow fxBaselineClosureVerified's slot).
+    for name in ('fxPOAMIdCode', 'fxAssignPOAMIds', 'fxResolveManualMatches', 'fxOverlayManualState'):
+        if name not in q:
+            raise RuntimeError(f'a27a: {name} missing from the a26c query set')
+        q[name] = _A27A_M[name]
+    # fxBaselineIdentity: culture-free (en-US) upper case, the Unicode upper case Python's str.upper gives (R2 m3).
+    _a27a_sub(q, 'fxBaselineIdentity', 'if c <> "" then "CTRL|" & Text.Upper(c) & "|PLUGIN|" & Text.Upper(p)',
+              'if c <> "" then "CTRL|" & Text.Upper(c, "en-US") & "|PLUGIN|" & Text.Upper(p, "en-US")')
+    # fxPOAMIdRef: culture-free upper case (R2 m3).
+    _a27a_sub(q, 'fxPOAMIdRef', 'joined = Text.Start(Text.Upper(Text.Combine(parts, "_")), 40)',
+              'joined = Text.Start(fxAsciiUpper(Text.Combine(parts, "_")), 40)')
+    # fxPOAMLifecycle: no Reopened (D6); ASCII upper case.
+    life = 'fxPOAMLifecycle'
+    _a27a_sub(q, life, '{"_ManualStatus", "_ClosureDate", "_FirstObserved", "_LastObserved", "_Reopened", "Justification", "Admin Comments/Evidence"}',
+              '{"_ManualStatus", "_ClosureDate", "_FirstObserved", "_LastObserved", "Justification", "Admin Comments/Evidence"}')
+    _a27a_sub(q, life, 'ms = Text.Upper(fxSafeText(r[_ManualStatus])),', 'ms = fxAsciiUpper(fxSafeText(r[_ManualStatus])),')
+    _a27a_sub(q, life, 'just = if isCompliance then Text.Upper(fxSafeText(r[Justification])) else "",',
+              'just = if isCompliance then fxAsciiUpper(fxSafeText(r[Justification])) else "",')
+    _a27a_sub(q, life, 'computed = if r[_Reopened] = true then "Reopened"\n                else if firstObs <> null and firstObs <> "" and firstObs >= NewCutoff then "New" else "Open",',
+              'computed = if firstObs <> null and firstObs <> "" and firstObs >= NewCutoff then "New" else "Open",')
+    # qry_ManualState: the row position (_MSRow) and the content fingerprint (_MSFp), from the raw cells.
+    _a27a_sub(q, 'qry_ManualState', '    AddKey = Table.AddColumn(Ensured, ',
+              '    RawLen = (v as any) as number => if v = null then 0 else Text.Length(Text.From(v)),\n'
+              '    Indexed = Table.AddIndexColumn(Ensured, "_MSRow", 1, 1, Int64.Type),\n'
+              '    Fingerprinted = Table.AddColumn(Indexed, "_MSFp", each let p = [#"POAM ID"], pl = RawLen(p) in Text.Combine(List.Transform({pl, RawLen([StableIdentity]), RawLen([POAMRowKey]), RawLen([ManualStateKey]), RawLen([FindingKey]), RawLen([#"Host (IP)"])}, Text.From), ".") & "." & (if pl > 0 and pl <= 40 then Text.From(p) else ""), type text),\n'
+              '    AddKey = Table.AddColumn(Fingerprinted, ')
+    # Vulnerability POAM: buffer the table both the matcher and the overlay read (R4 F1).
+    vq = 'qry_VulnerabilityPOAM'
+    _a27a_sub(q, vq, '    RenamedCarry = fxAssignPOAMIds(RenamedCarryNoId, "VUL", false),\n    ManualMatches = fxResolveManualMatches(RenamedCarry,qry_ManualState),\n',
+              '    RenamedCarry = Table.Buffer(fxAssignPOAMIds(RenamedCarryNoId, "VUL", false)),\n    ManualMatches = fxResolveManualMatches(RenamedCarry,qry_ManualState,"VUL"),\n')
+    # Compliance POAM: buffer; no Baseline Seed / Reopened step (D6).
+    cq = 'qry_CompliancePOAM'
+    _a27a_sub(q, cq, '    Grouped = fxAssignPOAMIds(GroupedNoId, "COMP", true),\n', '    Grouped = Table.Buffer(fxAssignPOAMIds(GroupedNoId, "COMP", true)),\n')
+    _a27a_sub(q, cq, 'ManualDistinct0 = fxResolveManualMatches(Grouped,ManualState0),', 'ManualDistinct0 = fxResolveManualMatches(Grouped,ManualState0,"COMP"),')
+    body = q[cq]
+    start = body.index('    SeedIds = Table.Buffer(')
+    end = body.index('    Params0 = qry_Parameters,\n')
+    if body.count('    SeedIds = Table.Buffer(') != 1 or not (start < end) or 'WithReopen = ' not in body[start:end]:
+        raise RuntimeError('a27a: Compliance POAM Reopened block not found once')
+    q[cq] = body[:start] + body[end:]
+    _a27a_sub(q, cq, 'Lifecycle = fxPOAMLifecycle(WithReopen, true,', 'Lifecycle = fxPOAMLifecycle(Resolved, true,')
+    # Application POAM: buffer.
+    aq = 'qry_ApplicationPOAM'
+    _a27a_sub(q, aq, '    Grouped = fxAssignPOAMIds(GroupedNoId, "APP", false),\n', '    Grouped = Table.Buffer(fxAssignPOAMIds(GroupedNoId, "APP", false)),\n')
+    _a27a_sub(q, aq, 'ManualMatches = fxResolveManualMatches(Grouped,ManualState0),', 'ManualMatches = fxResolveManualMatches(Grouped,ManualState0,"APP"),')
+    # Compliance Baseline: attach on the merged rows from this scan; ClosureCheck from this month's Manual State only.
+    bq = 'qry_ComplianceBaseline'
+    body = q[bq]
+    a = body.index('    BaseManual = fxResolveManualMatches(CurrentColumns0,qry_ManualState),\n')
+    b = body.index('    Seed0 = try qry_BaselineSeed')
+    if body.count('    BaseManual = fxResolveManualMatches(') != 1 or 'fxBaselineClosureVerified(' not in body[a:b]:
+        raise RuntimeError('a27a: Baseline BaseManual block not found once')
+    q[bq] = body[:a] + '    CurrentColumns = Table.AddColumn(CurrentColumns0, "ClosureCheck", each "", type text),\n' + body[b:]
+    old_active = ('    ActiveCompIds = Table.Buffer(Table.Distinct(Table.SelectColumns(Table.AddColumn(Table.SelectRows(Src, each fxSafeText(fxRecordFieldOrDefault(_,"ExpectedRoute",""))="Compliance POAM" and fxSafeText(fxRecordFieldOrDefault(_,"Status",""))<>"Closed"), "_BaselineIdentity", each fxBaselineIdentity([#"Control Reference"],[#"Plugin ID"],[FindingKey],[#"Compliance Title"],[#"Host (IP)"]), type text), {"_BaselineIdentity"}))),\n')
+    new_active = ('    ActiveComp = Table.Buffer(Table.Distinct(Table.SelectColumns(Table.AddColumn(Table.AddColumn(Table.SelectRows(Src, each fxSafeText(fxRecordFieldOrDefault(_,"ExpectedRoute",""))="Compliance POAM" and fxSafeText(fxRecordFieldOrDefault(_,"Status",""))<>"Closed"), "_BaselineIdentity", each fxBaselineIdentity([#"Control Reference"],[#"Plugin ID"],[FindingKey],[#"Compliance Title"],[#"Host (IP)"]), type text), "_CheckKey", each Text.BeforeDelimiter(fxSafeText([FindingKey]), "|") & "|" & fxSafeText([#"Plugin ID"]) & "|" & fxSafeText([#"Control Reference"]), type text), {"_BaselineIdentity", "_CheckKey"}))),\n'
+                  '    ActiveCompIds = Table.Distinct(Table.SelectColumns(ActiveComp, {"_BaselineIdentity"})),\n'
+                  '    OpenChecks = Table.Buffer(Table.Distinct(Table.SelectColumns(ActiveComp, {"_CheckKey"}))),\n')
+    _a27a_sub(q, bq, old_active, new_active)
+    _a27a_sub(q, bq, '{"ClosureCheck", each CurrentFirstText(_,"ClosureCheck"), type text},',
+              '{"ClosureCheck", each "", type text},{"_HasCurrent", each List.AnyTrue([_ScannerCurrent]), type logical},')
+    out_re = re.search(r'    Output = Table\.SelectColumns\(Grouped,\{[^}]*\},MissingField\.UseNull\)', q[bq])
+    if not out_re or q[bq].count('    Output = Table.SelectColumns(Grouped,') != 1:
+        raise RuntimeError('a27a: Baseline Output not found once')
+    q[bq] = (q[bq][:out_re.start()]
+             + '    GroupedB = Table.Buffer(Grouped),\n'
+             '    BaseRunDate = Date.From(DateTime.LocalNow()),\n'
+             '    BaseMatches = fxResolveBaselineMatches(GroupedB, qry_ManualState, OpenChecks),\n'
+             '    Attached = if Table.IsEmpty(BaseMatches) then GroupedB else fxBaselineClosure(GroupedB, Table.Buffer(BaseMatches), BaseRunDate),\n'
+             f'    Output = Table.SelectColumns(Attached,{_a26c_m_list(BASELINE_HEADERS)},MissingField.UseNull)'
+             + q[bq][out_re.end():])
+    # Query set: fxBaselineClosureVerified is retired; the new functions take its slot (before qry_NeedsClassification).
+    out: Dict[str, str] = {}
+    for name, body in q.items():
+        if name == 'fxBaselineClosureVerified':
+            for fname in ('fxClosureReasons', 'fxManualDecisionsToTargets', 'fxResolveBaselineMatches', 'fxBaselineClosure'):
+                out[fname] = _A27A_M[fname]
+            continue
+        out[name] = body
+    for fname in ('fxClosureReasons', 'fxManualDecisionsToTargets', 'fxResolveBaselineMatches', 'fxBaselineClosure'):
+        if fname not in out:
+            raise RuntimeError(f'a27a: {fname} was not placed')
+    defects = [f'{name}: {err}' for name, body in out.items() for err in _m_balance_errors(body)]
+    if defects:
+        raise RuntimeError('a27a: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))
+    return out
+
+
+def _a26c_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
+    """a27a: replaces a26c's checks (fixed IDs, no Reopened, identity-checked matching, MatchStatus from PQ)."""
+    checks: Dict[str, Any] = {}
+    poams = ('qry_VulnerabilityPOAM', 'qry_CompliancePOAM', 'qry_ApplicationPOAM')
+    code = q.get('fxPOAMIdCode', '')
+    checks['poam_ids_fixed_8_characters'] = (
+        all('Table.Buffer(fxAssignPOAMIds(' in q.get(n, '') for n in poams)
+        and all(q.get(n, '').index('fxAssignPOAMIds(') < q.get(n, '').index('fxResolveManualMatches(') for n in poams)
+        and 'Character.ToNumber' not in code and 'TextEncoding.Unicode' in code and str(A27A_HASH_PRIME) in code
+        and '{7, 6, 5, 4, 3, 2, 1, 0}' in code and 'Resolve7' not in q.get('fxAssignPOAMIds', '')
+        and 'Table.Buffer(WithId)' in q.get('fxAssignPOAMIds', '') and poam_id_code('') == '0' * A27A_CODE_LEN)
+    checks['poam_lifecycle_both_lanes'] = all('fxPOAMLifecycle(' in q.get(n, '') for n in poams) and 'NewWindowDays' in q.get('fxNewWindowDays', '')
+    checks['no_reopened_status'] = (A26C_STATUS_REOPENED not in STATUS_VALUES and 'Reopened' not in LIFECYCLE_VALUES
+                                    and 'Reopened' not in COLOR and 'REOPENED' not in _PAINT_VALUE_COLORS
+                                    and not any('Reopened' in b for b in q.values())
+                                    and 'Reopened' not in _DROPDOWN_LISTS['Status'])
+    checks['compliance_poam_status_never_from_seed'] = 'qry_BaselineSeed' not in q.get('qry_CompliancePOAM', '')
+    checks['baseline_seed_antijoin_dev_only'] = 'JoinKind.LeftAnti' in q.get('qry_ComplianceBaseline', '') and 'ActiveCompIds' in q.get('qry_ComplianceBaseline', '')
+    ms = q.get('qry_ManualState', '')
+    checks['manual_state_reads_operator_columns_only'] = ('Table.SelectColumns(Source, ' + _a26c_m_list(MANUAL_STATE_HEADERS)) in ms
+    checks['manual_state_formula_columns_never_read'] = not any(c in body for body in q.values() for c in A26C_MANUAL_FORMULA_HEADERS)
+    checks['manual_state_has_identity_and_closure_date'] = ('StableIdentity' in MANUAL_STATE_HEADERS and 'ClosureDate' in MANUAL_STATE_HEADERS
+                                                            and '_MSRow' in ms and '_MSFp' in ms)
+    checks['overlay_column_wise'] = all('Table.ToRecords' not in q.get(n, '') and 'Table.FromRecords' not in q.get(n, '')
+                                        for n in ('fxOverlayManualState', 'fxResolveManualMatches', 'fxResolveBaselineMatches', 'fxManualDecisionsToTargets'))
+    rm = q.get('fxResolveManualMatches', '')
+    checks['manual_state_identity_checked_no_legacy_for_modern'] = ('_sidS' in rm and '_modern' in rm and 'if [_modern] or' in rm and '"M"' in rm)
+    f = a26c_manual_state_formulas()['MatchStatus']
+    checks['matchstatus_reads_power_query_result'] = ('[ManualStateRow]' in f and '[ManualStateNotes]' in f
+                                                      and 'EXACT(tblVulnerabilityPOAM[POAM ID]' not in f)
+    checks['outputs_carry_manual_state_links'] = all(h in hdrs for hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS, BASELINE_HEADERS) for h in A27A_HIDDEN)
+    checks['baseline_closure_validated'] = 'fxClosureReasons(' in q.get('fxBaselineClosure', '') and 'fxResolveBaselineMatches(' in q.get('qry_ComplianceBaseline', '')
+    f1_bodies = ('fxPOAMIdCode', 'fxPOAMIdRef', 'fxAssignPOAMIds', 'fxBaselineIdentity', 'fxPOAMLifecycle', 'fxClosureReasons',
+                 'fxManualDecisionsToTargets', 'fxResolveManualMatches', 'fxResolveBaselineMatches', 'fxOverlayManualState', 'fxBaselineClosure')
+    # Every Text.Upper in F1's functions names its culture (or the function uses fxAsciiUpper).
+    checks['a27a_upper_case_culture_free'] = all(q.get(n, '').count('Text.Upper(') == q.get(n, '').count(', "en-US")') for n in f1_bodies)
+    import inspect as _inspect
+    checks['com_reapplies_manual_state_formulas'] = '_a26c_post_load_formulas_com(wb, mark)' in _inspect.getsource(_excel_com_embed_inline)
+    checks['query_loaded_sheets_have_no_dropdowns'] = '_a27a_input_note_com(rng)' in _inspect.getsource(_apply_table_doctrine_com)
+    return checks
+
+
+# ---------------------------------------------------------------------------------------------
+# a27b (RC2 track F2): inputs, Python/M parity and routing. Both lanes implement every rule below;
+# docs/PARITY_RULES_a27b.md states each rule once. tests/test_a27b_*.py port the M back to Python.
+# ---------------------------------------------------------------------------------------------
+A26A_HEADER_SCAN_LINES = 100          # a27b: was 30 (R3: a 35-line preamble lost the whole file)
+A27B_UTF16_PROBE_PAIRS = 32           # first 64 bytes decide a BOM-less UTF-16 file
+A27B_RESERVED_HEADER_KEYS = ('sourcefile', 'sourcepath', 'sourcerow', 'importstatus', 'importerror')
+A27B_EXPORT_SUFFIX = ' (export)'
+A27B_METADATA_COLUMNS = ('SourceFile', 'SourcePath', 'SourceRow', 'ImportStatus', 'ImportError')
+# Header cells (A26aCell form: ASCII upper, single spaces) that identify findings: Plugin ID, CVE, control and
+# application-ID aliases, exactly the names qry_NormalizedSource reads them from.
+A27B_ID_HEADER_CELLS = (
+    'PLUGIN ID', 'PLUGIN', 'PLUGIN_ID', 'PLUGINID', 'ACAS PLUGIN ID', 'NESSUS PLUGIN ID', 'TENABLE PLUGIN ID', 'QID',
+    'SCANNER FINDING ID', 'CVE', 'CVE ID', 'CVE_ID', 'CONTROL REFERENCE', 'RULE ID', 'STIG ID', 'CCI', 'CCI ID',
+    'CONTROL ID', 'CONTROL NUMBER', 'VULN ID', 'REQUIREMENT ID', 'CHECK ID', 'RULE_ID', 'STIGID', 'VULN_ID',
+    'CROSS REFERENCES', 'CROSSREFERENCES', 'CCI REFERENCE', 'VULNERABILITY ID', 'ISSUE ID', 'FINDING ID', 'RULE KEY',
+    'ALERT ID', 'RESULT ID')
+A27B_IMPORT_WARNING_TOKENS = ('NOHEADER', 'NOIDCOLUMN', 'NOROWS')
+A27B_NOROWS_ERROR = 'No data rows'
+A27B_REASON_BLANK = 'No finding content (blank row or import placeholder)'
+A27B_REASON_NEEDS_CLASS = 'No Plugin ID or CVE and severity below High: Needs Classification (D3)'
+A27B_ROUTED = ('Vulnerability POAM', 'Compliance POAM', 'Compliance Baseline', 'Application POAM', 'Needs Classification')
+# M05: every header name either lane looks up must be canonical, so M's exact field lookup after the rename
+# accepts what Python's case-insensitive get_first accepts.
+_A26B_CANONICAL_HEADERS = tuple(_A26B_CANONICAL_HEADERS) + (
+    'Endpoint', 'Line Number', 'Last Observed', 'Last Seen', 'Last Found', 'Last Discovered')
+for _a27b_name in _A26B_CANONICAL_HEADERS:
+    _A26B_CANON_BY_KEY.setdefault(_a26b_header_key(_a27b_name), _a27b_name)
+
+
+def _a27b_u16key(s: Any) -> bytes:
+    """The one ordinal rule (both lanes): compare UTF-16 code units, as M Comparer.Ordinal does."""
+    return (s if isinstance(s, str) else safe_text(s)).encode('utf-16-be', 'surrogatepass')
+
+
+def _a27b_units_prefix(s: str, n: int) -> str:
+    """M Text.Start(s, n): the first n UTF-16 code units (may end on a lone high surrogate, like M)."""
+    b = s.encode('utf-16-le', 'surrogatepass')
+    return s if len(b) <= 2 * n else b[:2 * n].decode('utf-16-le', 'surrogatepass')
+
+
+def _a27b_utf16_guess(data: bytes) -> str:
+    """BOM-less UTF-16: at least 3 of every 4 of the first (up to) 32 code-unit pairs have exactly one NUL byte on the
+    same side. A stray NUL is not UTF-16. Same rule as qry_RawSource A26aDecode."""
+    pairs = min(A27B_UTF16_PROBE_PAIRS, len(data) // 2)
+    if pairs == 0:
+        return ''
+    lo = sum(1 for i in range(pairs) if data[2 * i] != 0 and data[2 * i + 1] == 0)
+    hi = sum(1 for i in range(pairs) if data[2 * i] == 0 and data[2 * i + 1] != 0)
+    if lo * 4 >= pairs * 3:
+        return 'utf-16-le'
+    if hi * 4 >= pairs * 3:
+        return 'utf-16-be'
+    return ''
+
+
+def decode_source_bytes(data: bytes) -> Dict[str, Any]:
+    """Same rule as qry_RawSource A26aDecode (a27b): encoding, control characters, header line, ImportStatus."""
+    n = len(data)
+    bom8 = n >= 3 and data[:3] == b'\xef\xbb\xbf'
+    le = n >= 2 and data[:2] == b'\xff\xfe'
+    be = n >= 2 and data[:2] == b'\xfe\xff'
+    guess = '' if (bom8 or le or be) else _a27b_utf16_guess(data)
+    enc = 'utf-16-le' if (le or guess == 'utf-16-le') else 'utf-16-be' if (be or guess == 'utf-16-be') else 'utf-8'
+    skip = 3 if bom8 else 2 if (le or be) else 0
+    body = data[skip:]
+    bad = False
+    if enc == 'utf-8':
+        try:
+            text = body.decode('utf-8')          # a literal U+FFFD is valid UTF-8 and stays UTF-8 (M08)
+        except UnicodeDecodeError:
+            bad = True                           # only an invalid byte sequence means Windows-1252
+            text = body.decode('cp1252', errors='a26a_c1_passthrough')
+    else:
+        text = body.decode(enc, errors='replace')
+    label = ('WINDOWS-1252' if bad else 'UTF-16LE' if enc == 'utf-16-le' else 'UTF-16BE' if enc == 'utf-16-be'
+             else 'UTF-8-BOM' if bom8 else 'UTF-8')
+    clean = a26a_clean_controls(text)
+    controls = clean != text
+    lines = _a27b_units_prefix(clean, A26A_HEADER_SCAN_CHARS).split('\n')[:A26A_HEADER_SCAN_LINES]
+    hits = [a26a_header_hits(x) for x in lines]
+    best = max(hits, default=0)
+    found = best >= 2
+    idx = hits.index(best) if found else 0          # the line with the most header names; the first on a tie
+    id_columns = found and bool({_a26a_header_cell(c) for c in lines[idx].split(',')} & set(A27B_ID_HEADER_CELLS))
+    offset = sum(len(x) + 1 for x in lines[:idx])
+    tokens = [t for t in ('CP1252' if bad else 'UTF16LE' if label == 'UTF-16LE' else 'UTF16BE' if label == 'UTF-16BE' else '',
+                          f'HEADERLINE{idx + 1}' if idx > 0 else '', '' if found else 'NOHEADER',
+                          'NOIDCOLUMN' if found and not id_columns else '') if t]
+    return {'text': clean[offset:] if idx else clean, 'Encoding': label, 'HeaderLine': idx + 1,
+            'HeaderRecognized': found, 'IdColumnFound': bool(id_columns), 'ControlCharactersReplaced': controls,
+            'RowImportStatus': 'Imported' if not tokens else 'Imported_' + '_'.join(tokens)}
+
+
+def a27b_with_token(status: str, token: str) -> str:
+    return status + '_' + token if status != 'Imported' else 'Imported_' + token
+
+
+def a27b_export_name(name: Any) -> Any:
+    """M07: an export's own column named like a FORGE metadata column (or starting "__") keeps its data as "<name> (export)"."""
+    if not isinstance(name, str):
+        return name
+    key = _a26b_header_key(name)
+    return name + A27B_EXPORT_SUFFIX if (key in A27B_RESERVED_HEADER_KEYS or key.startswith('__')) else name
+
+
+def _a26b_dict_reader(f) -> Iterable[Dict[Any, Any]]:
+    """csv.DictReader, except that a repeated header keeps every copy (Name, Name_1, ...) like Power Query, and a
+    reserved metadata header is renamed "<name> (export)" (a27b, same as qry_RawSource ParseOne)."""
+    reader = csv.reader(f)
+    header = next(reader, None)
+    if header is None:
+        return
+    names: List[str] = []
+    seen: set = set()
+    for h in header:
+        name, i = h, 0
+        while name in seen:
+            i += 1
+            name = f'{h}_{i}'
+        seen.add(name)
+        names.append(name)
+    names = [a27b_export_name(x) for x in names]
+    for row in reader:
+        if row == []:
+            continue
+        d: Dict[Any, Any] = {n: (row[i] if i < len(row) else None) for i, n in enumerate(names)}
+        if len(row) > len(names):
+            d[None] = row[len(names):]
+        yield d
+
+
+def _a26a_row_signature(rr: Dict[str, Any]) -> str:
+    parts = []
+    for k, v in rr.items():
+        if k in A27B_METADATA_COLUMNS:
+            continue
+        value = ' '.join(safe_text(v).split()).upper()
+        if value:
+            parts.append(('_EXTRA' if k is None else ' '.join(str(k).split()).upper()) + '\x1e' + value)
+    return hashlib.sha1('\x1f'.join(sorted(parts)).encode('utf-8', 'surrogatepass')).hexdigest()
+
+
+def load_source_rows(input_dir: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """a27b: as a26a, plus every row carries its file's ImportStatus (as M), and a file with no data rows keeps one
+    visible placeholder row (ImportStatus ..._NOROWS, SourceRow 1), as qry_RawSource does."""
+    rows: List[Dict[str, Any]] = []
+    manifest: List[Dict[str, Any]] = []
+    _a26a_set_csv_field_limit()
+    _A26A_STATE['routed_by_file'] = None
+    seen_row_signatures: Dict[str, str] = {}
+    input_dir = input_dir.absolute()
+    files = sorted((p for p in input_dir.rglob('*') if p.is_file() and p.suffix.lower() in {'.csv', '.txt'} and not p.name.startswith('~$')),
+                   key=lambda p: p.as_posix().encode('utf-16-be', errors='surrogatepass'))
+    seen_content: Dict[bytes, str] = {}
+    seen_signatures: Dict[Tuple[str, str], str] = {}
+    for p in files:
+        count = 0
+        status = 'Imported'
+        err = ''
+        info: Dict[str, Any] = {}
+        try:
+            content_bytes = p.read_bytes()
+            if content_bytes in seen_content:
+                manifest.append({'SourceFile': p.name, 'SourcePath': str(p.parent), 'ImportStatus': 'SKIPPED_DUPLICATE_FILE', 'Rows': 0,
+                                 'ImportError': f'Byte-identical to already-imported file: {seen_content[content_bytes]}'})
+                continue
+            seen_content[content_bytes] = str(p)
+            file_rows: List[Dict[str, Any]] = []
+            decoded = decode_source_bytes(content_bytes)
+            info = {k: v for k, v in decoded.items() if k != 'text'}
+            row_status = decoded['RowImportStatus']
+            with io.StringIO(decoded['text'], newline='') as f:
+                for i, r in enumerate(_a26b_dict_reader(f), start=2):
+                    rr = dict(r)
+                    rr['SourceFile'] = p.name
+                    rr['SourcePath'] = str(p.parent)
+                    rr['ImportStatus'] = row_status
+                    rr['SourceRow'] = i
+                    file_rows.append(rr)
+                    count += 1
+            if not file_rows:
+                row_status = a27b_with_token(row_status, 'NOROWS')
+                info['RowImportStatus'] = row_status
+                rows.append({'SourceFile': p.name, 'SourcePath': str(p.parent), 'ImportStatus': row_status,
+                             'ImportError': A27B_NOROWS_ERROR, 'SourceRow': 1})
+            overlap_source = ''
+            overlap_pct = 0.0
+            sigs = [_row_signature(rr) for rr in file_rows if _row_signature(rr) != ('', '')]
+            if sigs:
+                matches: Dict[str, int] = {}
+                for sig in sigs:
+                    prior = seen_signatures.get(sig)
+                    if prior:
+                        matches[prior] = matches.get(prior, 0) + 1
+                if matches:
+                    overlap_source = max(matches, key=matches.get)
+                    overlap_pct = round(matches[overlap_source] / len(sigs) * 100, 1)
+            for sig in sigs:
+                seen_signatures.setdefault(sig, p.name)
+            rows.extend(file_rows)
+            info.update(_a26a_overlap_and_age(file_rows, str(p), seen_row_signatures))
+            if overlap_pct >= 60.0:
+                status = 'Imported_LIKELY_DUPLICATE_CONTENT'
+                err = f'{overlap_pct}% of rows share (host, check) with already-imported {overlap_source!r} -- likely a re-export of the same underlying findings.'
+        except Exception as exc:
+            status = 'ERROR'
+            err = str(exc)
+            rows.append({'SourceFile': p.name, 'SourcePath': str(p.parent), 'ImportStatus': 'ERROR', 'ImportError': err, 'SourceRow': 1})
+        manifest.append({'SourceFile': p.name, 'SourcePath': str(p.parent), 'ImportStatus': status, 'Rows': count, 'ImportError': err, **info})
+    if not files:
+        manifest.append({'SourceFile': 'No input files', 'SourcePath': str(input_dir), 'ImportStatus': 'SKIPPED', 'Rows': 0, 'ImportError': 'No CSV/TXT files found'})
+    _A26A_STATE['manifest'] = manifest
+    return (rows, manifest)
+
+
+def _a27b_copy_number(key: str) -> int:
+    """0 for a direct canonical match; else the 1- or 2-digit copy suffix (Name.1 / Name_12)."""
+    if key in _A26B_CANON_BY_KEY:
+        return 0
+    n = len(key)
+    if n >= 3 and key[-1] in _A26B_DIGITS and key[-2] in '._':
+        return int(key[-1])
+    if n >= 4 and key[-1] in _A26B_DIGITS and key[-2] in _A26B_DIGITS and key[-3] in '._':
+        return int(key[-2:])
+    return 99
+
+
+def a27b_header_rank(name: str, target: str) -> Tuple[int, int, bytes]:
+    """B05: one precedence contract for headers that resolve to the same canonical name, independent of column order
+    and of the file: the direct name before its copies (lower copy number first), then the exact canonical
+    spelling, then the ordinal (UTF-16) name. First non-empty value in this order wins."""
+    return (_a27b_copy_number(_a26b_header_key(name)), 0 if name == target else 1, _a27b_u16key(name))
+
+
+def _a26b_canonical_row(rr: Dict[str, Any]) -> Dict[str, Any]:
+    """Same as the schema-level rename in qry_NormalizedSource: canonical names; copies merged first-non-empty in
+    a27b_header_rank order (never in file column order, so two files with reversed headers agree)."""
+    targets = [(k, _a26b_header_target(k)) for k in rr.keys()]
+    counts: Dict[Any, int] = defaultdict(int)
+    for _, t in targets:
+        counts[t] += 1
+    out: Dict[str, Any] = {}
+    dups: List[Any] = []
+    for k, t in targets:
+        if counts[t] > 1:
+            if t not in dups:
+                dups.append(t)
+            continue
+        out[t] = rr[k]
+    for t in dups:
+        cols = sorted((k for k, tt in targets if tt == t), key=lambda k: a27b_header_rank(k, t))
+        vals = [rr[k] for k in cols if safe_text(rr[k])]
+        out[t] = vals[0] if vals else ''
+    return out
+
+
+def join_capped_extra(values: List[str], extra: int, sep: str = '; ') -> str:
+    """fxJoinCappedPlus: join_capped, carrying `extra` entries already hidden upstream into one final marker."""
+    if extra <= 0:
+        return join_capped(values, sep)
+    values = list(values)
+    n = len(values)
+    shown, total = 0, 0
+    for i in range(1, n + 1):
+        total += _a26a_u16len(values[i - 1]) + (2 if i > 1 else 0)
+        if total + 2 + len(f'... (+{n - i + extra} more)') <= XL_CELL_LIMIT:
+            shown = i
+        else:
+            break
+    marker = f'... (+{n - shown + extra} more)'
+    return marker if shown == 0 else sep.join(values[:shown] + [marker])
+
+
+_A27B_MARKER_RE = re.compile(r'\.\.\. \(\+([0-9]+) more\)')
+
+
+def _a26b_split_join(values: Iterable[Any]) -> str:
+    """fxSplitJoin (a27b): distinct '; '-separated entries of every value, sorted by UTF-16 units, joined within the
+    cell limit; the N of every "... (+N more)" marker met is carried into the final marker, never dropped."""
+    entries: set = set()
+    extra = 0
+    for v in values:
+        for p in safe_text(v).split(';'):
+            p = p.strip()
+            if not p:
+                continue
+            if p.startswith('... (+'):
+                m = _A27B_MARKER_RE.fullmatch(p)
+                extra += int(m.group(1)) if m else 0
+                continue
+            entries.add(p)
+    return join_capped_extra(sorted(entries, key=_a27b_u16key), extra)
+
+
+def _a27b_has_content(rr: Dict[str, Any]) -> bool:
+    for k, v in rr.items():
+        if k in A27B_METADATA_COLUMNS:
+            continue
+        if k is None:
+            if any(safe_text(x) for x in (v or [])):
+                return True
+            continue
+        if safe_text(v):
+            return True
+    return False
+
+
+def _a26b_unclassified_reroute(cls: Dict[str, str], severity: str, plugin: str, cve: str, rr: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """D3 decision table (a27b, both lanes; qry_NormalizedSource family/findingType/routeReason):
+    0. no finding content (blank row, import placeholder)    -> Source Pivot Only
+    1. Plugin ID or CVE present, or Compliance/Application    -> unchanged (identified)
+    2. Critical/High                                          -> Vulnerability POAM, Unclassified (flagged)
+    3. Medium/Low/Info/Unknown                                -> Needs Classification (already-Unknown rows keep their reason)"""
+    if rr is not None and not _a27b_has_content(rr):
+        cls = dict(cls)
+        cls.update({'SourceFamily': 'Informational', 'FindingType': 'Informational', 'ExpectedRoute': 'Source Pivot Only',
+                    'RouteStatus': 'Informational Only', 'RouteConfidence': 'Low', 'RouteReason': A27B_REASON_BLANK})
+        return cls
+    family = cls.get('SourceFamily')
+    if plugin or cve or family not in ('Vulnerability', 'Unknown', 'Informational'):
+        return cls
+    cls = dict(cls)
+    if severity in ('Critical', 'High'):
+        cls.update({'SourceFamily': 'Vulnerability', 'FindingType': 'Unclassified', 'ExpectedRoute': 'Vulnerability POAM',
+                    'RouteStatus': 'Routed', 'RouteConfidence': 'Low',
+                    'RouteReason': 'Critical/High finding with no Plugin ID or CVE: Vulnerability POAM, unclassified (D3)'})
+    elif family != 'Unknown':
+        cls.update({'SourceFamily': 'Unknown', 'FindingType': 'Unknown', 'ExpectedRoute': 'Needs Classification',
+                    'RouteStatus': 'Needs Classification', 'RouteConfidence': 'Low', 'RouteReason': A27B_REASON_NEEDS_CLASS})
+    return cls
+
+
+def a26c_new_window_days(value: Any) -> int:
+    """tblParameters NewWindowDays (a27b, both lanes): ASCII digits, optionally "." and zeros ("30", "30.0");
+    0..3650; anything else ("1,4", "1e1", "2.5") is the default 35. Same rule as fxNewWindowDays."""
+    if isinstance(value, float) and value == value and value.is_integer():
+        value = int(value)
+    t = safe_text(value)
+    whole, dot, frac = t.partition('.')
+    digits = '0123456789'
+    if not whole or any(c not in digits for c in whole) or any(c not in digits for c in frac):
+        return A26C_NEW_WINDOW_DAYS_DEFAULT
+    if frac.strip('0'):
+        return A26C_NEW_WINDOW_DAYS_DEFAULT
+    n = int(whole)
+    return n if n <= 3650 else A26C_NEW_WINDOW_DAYS_DEFAULT
+
+
+def _a26c_route_reconciliation(norm: List[Dict[str, Any]], data: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """a27b (R3-4): a Compliance Baseline row merges every passing POAMRowKey of one FindingKey, so a row expected on
+    the Baseline is also found there by its FindingKey. Same rule as qry_RouteReconciliation."""
+    actual_map: Dict[str, List[str]] = defaultdict(list)
+    for sheet in ('Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline'):
+        for r in data[sheet]:
+            k = _v25_identity(r)
+            if k:
+                actual_map[k].append(sheet)
+    base_findings = {safe_text(r.get('FindingKey')) for r in data['Compliance Baseline'] if safe_text(r.get('FindingKey'))}
+    recon: List[Dict[str, Any]] = []
+    for r in norm:
+        expected = safe_text(r.get('ExpectedRoute'))
+        if expected in {'Source Pivot Only', 'Needs Classification', ''}:
+            continue
+        acts = set(actual_map.get(_v25_identity(r), []))
+        if expected == 'Compliance Baseline' and safe_text(r.get('FindingKey')) in base_findings:
+            acts.add('Compliance Baseline')
+        actual = '; '.join(sorted(acts))
+        if not actual:
+            result = 'ORPHAN'
+        elif expected not in actual.split('; '):
+            result = 'MISROUTED'
+        elif len(actual.split('; ')) > 1:
+            result = 'MULTI-ROUTE'
+        else:
+            result = 'PASS'
+        recon.append({'FindingKey': r.get('FindingKey', ''), 'POAMRowKey': r.get('POAMRowKey', ''), 'SourceFamily': r.get('SourceFamily', ''), 'ExpectedRoute': expected, 'ActualRoute': actual, 'RouteResult': result, 'Plugin ID': r.get('Plugin ID', ''), 'CVE': r.get('CVE', ''), 'Control Reference': r.get('Control Reference', ''), 'Vulnerability Id': r.get('Vulnerability Id', ''), 'Synopsis': r.get('Synopsis', ''), 'Severity': r.get('Severity', ''), 'CAT': r.get('CAT', ''), 'Host (IP)': r.get('Host (IP)', ''), 'SourceFile': r.get('SourceFile', '')})
+    return recon
+
+
+_a27b_prev_normalize_rows = normalize_rows
+
+
+def normalize_rows(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], prev_history: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """a27b: rows carry their file's ImportStatus (Raw Source), and each file's routed-row count is kept for the
+    ZERO_ROUTED import warning (GATE_RESULT)."""
+    rows = _a27b_prev_normalize_rows(raw_rows, manual, prev_history)
+    routed: Dict[Tuple[str, str], int] = defaultdict(int)
+    for raw, row in zip(raw_rows, rows):
+        row['ImportStatus'] = safe_text(raw.get('ImportStatus'))
+        key = (safe_text(raw.get('SourcePath')), safe_text(raw.get('SourceFile')))
+        routed[key] += 1 if safe_text(row.get('ExpectedRoute')) in A27B_ROUTED else 0
+    _A26A_STATE['routed_by_file'] = dict(routed)
+    return rows
+
+
+_a27b_prev_input_safety_report = input_safety_report
+
+
+def input_safety_report(manifest: List[Dict[str, Any]], source_rows: int) -> Dict[str, Any]:
+    """a27b: + import_warnings, one entry per file whose import needs a look: NOHEADER (no header line found),
+    NOIDCOLUMN (header has no Plugin ID / CVE / control / application-ID column), NOROWS (no data rows),
+    ZERO_ROUTED (rows imported, none reached a POAM, the Baseline or Needs Classification). Warnings, not blockers."""
+    report = _a27b_prev_input_safety_report(manifest, source_rows)
+    routed = _A26A_STATE.get('routed_by_file')
+    warnings = []
+    for m in manifest:
+        if 'RowImportStatus' not in m:
+            continue
+        status = safe_text(m.get('RowImportStatus'))
+        codes = [t for t in A27B_IMPORT_WARNING_TOKENS if t in status.split('_')]
+        if routed is not None and int(m.get('Rows') or 0) > 0 and not routed.get((safe_text(m.get('SourcePath')), safe_text(m.get('SourceFile'))), 0):
+            codes.append('ZERO_ROUTED')
+        if codes:
+            warnings.append({'SourceFile': m.get('SourceFile', ''), 'ImportStatus': status, 'Rows': int(m.get('Rows') or 0), 'Warnings': codes})
+    report['import_warnings'] = warnings
+    report['import_warning_files'] = len(warnings)
+    return report
+
+
+# ------------------------------------------------------------------------------------- M lane
+def _a27b_sub(body: str, old: str, new: str, where: str) -> str:
+    if body.count(old) != 1:
+        raise RuntimeError(f'FORGE a27b anti-regression gate: anchor not found exactly once in {where}: {old[:90]!r}')
+    return body.replace(old, new)
+
+
+def _a27b_cut(var: str, at: str) -> str:
+    """M: true when units at, at+1 of var are one surrogate pair. Encodes the two units as UTF-16LE and reads the high
+    byte of the first unit (D8..DB). Never calls Character.ToNumber; a lone half encodes as U+FFFD (or errors -> false)."""
+    return (f'(try (let b = Binary.ToList(Text.ToBinary(Text.Range({var}, {at}, 2), TextEncoding.Unicode, false)) '
+            f'in b{{1}} >= 216 and b{{1}} <= 219) otherwise false)')
+
+
+A27B_M_FX_JOIN_CAPPED_PLUS = (
+    '(values as list, extra as number) as text =>\nlet\n'
+    '    // a27b: fxJoinCapped, carrying `extra` entries already hidden upstream into one final "... (+N more)".\n'
+    '    n = List.Count(values),\n'
+    '    out = if extra <= 0 then fxJoinCapped(values) else\n'
+    '        let\n'
+    '            lens = List.Buffer(List.Transform(values, each Text.Length(_))),\n'
+    '            Marker = (k as number) as text => "... (+" & Text.From(n - k + extra) & " more)",\n'
+    '            fits = if n = 0 then {} else List.Generate(() => [k = 1, L = lens{0}], each [k] <= n and [L] + 2 + Text.Length(Marker([k])) <= 32767, '
+    'each [k = [k] + 1, L = [L] + 2 + (if [k] < n then lens{[k]} else 0)], each [k]),\n'
+    '            shown = if List.IsEmpty(fits) then 0 else List.Last(fits)\n'
+    '        in if shown = 0 then Marker(0) else Text.Combine(List.FirstN(values, shown) & {Marker(shown)}, "; ")\n'
+    'in out')
+
+A27B_M_FX_SPLIT_JOIN = (
+    '(tbl as table, col as text) as text =>\nlet\n'
+    '    // a27b: distinct "; "-separated entries of every value, sorted ordinally (UTF-16 units), joined within the cell\n'
+    '    // limit; the N of every "... (+N more)" marker is carried into the final marker (Python _a26b_split_join).\n'
+    '    parts = List.Select(List.Transform(List.Combine(List.Transform(fxSafeColumn(tbl, col), each Text.Split(fxSafeText(_), ";"))), each Text.Trim(_)), each _ <> ""),\n'
+    '    IsMarker = (p as text) as logical => Text.StartsWith(p, "... (+"),\n'
+    '    MarkerN = (p as text) as number => let mid = if Text.EndsWith(p, " more)") and Text.Length(p) > 12 then Text.Range(p, 6, Text.Length(p) - 12) else "" '
+    'in if mid <> "" and Text.Select(mid, {"0".."9"}) = mid then Number.FromText(mid) else 0,\n'
+    '    entries = List.Sort(List.Distinct(List.Select(parts, each not IsMarker(_))), Comparer.Ordinal),\n'
+    '    extra = List.Sum({0} & List.Transform(List.Select(parts, IsMarker), MarkerN))\n'
+    'in fxJoinCappedPlus(entries, extra)')
+
+# F1-track functions (identity, Manual State, closure): their Text.Upper calls are F1's to change (requested).
+A27B_F1_OWNED_QUERIES = ('fxPOAMIdCode', 'fxPOAMIdRef', 'fxAssignPOAMIds', 'fxGroupMinDate', 'fxGroupMaxDate',
+                         'fxBaselineIdentity', 'fxPOAMLifecycle', 'fxBaselineClosureVerified', 'fxResolveManualMatches',
+                         'fxOverlayManualState', 'qry_ManualState')
+
+
+def a27b_culture_free_upper(body: str) -> str:
+    """m3: every one-argument Text.Upper(x) becomes Text.Upper(x, "en-US"): the same result on every Windows culture
+    (a tr-TR user no longer turns i into İ). Scans M text, skipping string literals, comments not expected."""
+    out, i, head = [], 0, 'Text.Upper('
+    while True:
+        j = body.find(head, i)
+        if j < 0:
+            out.append(body[i:])
+            return ''.join(out)
+        k, depth, top_comma, in_str = j + len(head), 1, False, False
+        while k < len(body) and depth:
+            ch = body[k]
+            if in_str:
+                if ch == '"':
+                    if k + 1 < len(body) and body[k + 1] == '"':
+                        k += 1
+                    else:
+                        in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch in '({[':
+                depth += 1
+            elif ch in ')}]':
+                depth -= 1
+            elif ch == ',' and depth == 1:
+                top_comma = True
+            k += 1
+        close = k - 1
+        inner = a27b_culture_free_upper(body[j + len(head):close])
+        out.append(body[i:j] + head + inner + (')' if top_comma else ', "en-US")'))
+        i = close + 1
+
+
+def _a27b_raw_source(raw: str) -> str:
+    ws = _a26b_m_chars(_A26B_WS)
+    start = raw.index('    A26aDecode = (content as binary) as record =>\n')
+    end_marker = '        in [Text = if idx = 0 then clean else Text.Range(clean, offset), Status = status],\n'
+    end = raw.index(end_marker) + len(end_marker)
+    if raw.count(end_marker) != 1:
+        raise RuntimeError('FORGE a27b anti-regression gate: A26aDecode end not found once')
+    decode = (
+        '    // a27b: helpers for ParseOne (inline: this data-source query may not reference other queries).\n'
+        '    A27bCtrlList = List.Transform({0..8, 11, 12, 14..31, 65534, 65535}, each Character.FromNumber(_)),\n'
+        '    A27bIdCells = ' + _a26b_m_list(A27B_ID_HEADER_CELLS) + ',\n'
+        '    A27bReserved = ' + _a26b_m_list(A27B_RESERVED_HEADER_KEYS) + ',\n'
+        f'    A27bWs = "{ws}",\n'
+        '    A27bKey = (c as text) as text => List.Accumulate({0..25}, Text.Combine(List.Select(Text.SplitAny(c, A27bWs), each _ <> ""), " "), '
+        '(s, i) => Text.Replace(s, Character.FromNumber(65 + i), Character.FromNumber(97 + i))),\n'
+        '    A27bExportName = (c as text) as text => let k = A27bKey(c) in if List.Contains(A27bReserved, k) or Text.StartsWith(k, "__") then c & "' + A27B_EXPORT_SUFFIX + '" else c,\n'
+        '    A26aDecode = (content as binary) as record =>\n'
+        '        let\n'
+        '            n = Binary.Length(content),\n'
+        '            h = Binary.ToList(Binary.Range(content, 0, List.Min({64, n}))),\n'
+        '            bom8 = n >= 3 and h{0} = 239 and h{1} = 187 and h{2} = 191,\n'
+        '            le = n >= 2 and h{0} = 255 and h{1} = 254,\n'
+        '            be = n >= 2 and h{0} = 254 and h{1} = 255,\n'
+        '            // a27b (M08): no BOM -> UTF-16 only when 3 of 4 of the first 32 unit pairs have one NUL on the same side\n'
+        '            pairs = List.Min({' + str(A27B_UTF16_PROBE_PAIRS) + ', Number.IntegerDivide(n, 2)}),\n'
+        '            noBom = not (bom8 or le or be),\n'
+        '            loZero = if noBom then List.Count(List.Select({0..pairs - 1}, each h{2 * _} <> 0 and h{2 * _ + 1} = 0)) else 0,\n'
+        '            hiZero = if noBom then List.Count(List.Select({0..pairs - 1}, each h{2 * _} = 0 and h{2 * _ + 1} <> 0)) else 0,\n'
+        '            nulLE = noBom and pairs > 0 and loZero * 4 >= pairs * 3,\n'
+        '            nulBE = noBom and pairs > 0 and not nulLE and hiZero * 4 >= pairs * 3,\n'
+        '            enc = if le or nulLE then 1200 else if be or nulBE then 1201 else 65001,\n'
+        '            skip = if bom8 then 3 else if le or be then 2 else 0,\n'
+        '            body = Binary.Range(content, skip),\n'
+        '            t8 = Text.FromBinary(body, enc),\n'
+        '            // a27b (M08): Windows-1252 only when the UTF-8 decode replaced an invalid sequence, i.e. it holds more U+FFFD\n'
+        '            // than the file holds literal EF BF BD byte triples (read as "#(00EF)#(00BF)#(00BD)" in Windows-1252)\n'
+        '            replaced = if enc = 65001 and Text.Contains(t8, Character.FromNumber(65533)) then List.Count(Text.PositionOf(t8, Character.FromNumber(65533), Occurrence.All)) else 0,\n'
+        '            literal = if replaced = 0 then 0 else List.Count(Text.PositionOf(Text.FromBinary(body, 1252), "#(00EF)#(00BF)#(00BD)", Occurrence.All)),\n'
+        '            bad = replaced > literal,\n'
+        '            t = if bad then Text.FromBinary(body, 1252) else t8,\n'
+        '            hasCtrl = Text.PositionOfAny(t, A27bCtrlList) >= 0,\n'
+        '            clean = if hasCtrl then Text.Combine(Text.SplitAny(t, A26aCtrl), " ") else t,\n'
+        '            // a27b (R3): the header is the line with the most header names in the first ' + str(A26A_HEADER_SCAN_LINES) + ' lines (first on a tie)\n'
+        '            lines = List.FirstN(Text.Split(Text.Start(clean, ' + str(A26A_HEADER_SCAN_CHARS) + '), "#(lf)"), ' + str(A26A_HEADER_SCAN_LINES) + '),\n'
+        '            hits = List.Buffer(List.Transform(lines, A26aHits)),\n'
+        '            best = if List.IsEmpty(hits) then 0 else List.Max(hits),\n'
+        '            found = best >= 2,\n'
+        '            idx = if found then List.PositionOf(hits, best) else 0,\n'
+        '            idCols = if found then List.Count(List.Intersect({List.Distinct(List.Transform(Text.Split(lines{idx}, ","), A26aCell)), A27bIdCells})) else 0,\n'
+        '            offset = if idx = 0 then 0 else List.Sum(List.Transform(List.FirstN(lines, idx), each Text.Length(_) + 1)),\n'
+        '            tokens = List.Select({if bad then "CP1252" else if enc = 1200 then "UTF16LE" else if enc = 1201 then "UTF16BE" else "", '
+        'if idx > 0 then "HEADERLINE" & Text.From(idx + 1) else "", if found then "" else "NOHEADER", if found and idCols = 0 then "NOIDCOLUMN" else ""}, each _ <> ""),\n'
+        '            status = if List.IsEmpty(tokens) then "Imported" else "Imported_" & Text.Combine(tokens, "_")\n'
+        '        in [Text = if idx = 0 then clean else Text.Range(clean, offset), Status = status, Direct = idx = 0 and not hasCtrl, Body = body, Encoding = if bad then 1252 else enc],\n')
+    raw = raw[:start] + decode + raw[end:]
+    p_start = raw.index('    ParseOne = (content as binary, name as text, folderPath as text) as table =>\n')
+    p_end_marker = '        in result,\n'
+    p_end = raw.index(p_end_marker, p_start) + len(p_end_marker)
+    parse = (
+        '    ParseOne = (content as binary, name as text, folderPath as text) as table =>\n'
+        '        let\n'
+        '            decoded = try A26aDecode(content),\n'
+        '            importStatus = if decoded[HasError] then "ERROR" else decoded[Value][Status],\n'
+        '            // a27b (R4 F5): a file that needs no cleaning and has its header on line 1 is parsed from the binary with the\n'
+        '            // detected encoding; the cleaned text is parsed only when control characters or a preamble require it\n'
+        '            parsed = if decoded[HasError] then decoded else try Table.PromoteHeaders(if decoded[Value][Direct] '
+        'then Csv.Document(decoded[Value][Body], [Delimiter=",", Encoding=decoded[Value][Encoding], QuoteStyle=QuoteStyle.Csv]) '
+        'else Csv.Document(decoded[Value][Text], [Delimiter=",", QuoteStyle=QuoteStyle.Csv]), [PromoteAllScalars=true]),\n'
+        '            result = if parsed[HasError] then ErrorRow(name,folderPath,"Csv.Document failed") else\n'
+        '                let\n'
+        '                    t0 = parsed[Value],\n'
+        '                    // a27b (M07): an export column named like a FORGE metadata column keeps its data as "<name> (export)"\n'
+        '                    renames = List.Transform(List.Select(Table.ColumnNames(t0), each A27bExportName(_) <> _), each {_, A27bExportName(_)}),\n'
+        '                    t1 = if List.IsEmpty(renames) then t0 else Table.RenameColumns(t0, renames),\n'
+        '                    // a27b: a file with no data rows keeps one visible row (ImportStatus ..._NOROWS), never vanishes\n'
+        '                    noRows = Table.IsEmpty(t1),\n'
+        '                    importStatusOut = if not noRows then importStatus else if importStatus = "Imported" then "Imported_NOROWS" else importStatus & "_NOROWS",\n'
+        '                    withFile = Table.AddColumn(t1, "SourceFile", each name, type text),\n'
+        '                    withPath = Table.AddColumn(withFile, "SourcePath", each PathWithoutTrailingSeparator(folderPath), type text),\n'
+        '                    withStatus = Table.AddColumn(withPath, "ImportStatus", each importStatusOut, type text),\n'
+        '                    withSourceRow = Table.AddIndexColumn(withStatus, "SourceRow", 2, 1, Int64.Type),\n'
+        '                    placeholder = #table({"SourceFile","SourcePath","ImportStatus","ImportError","SourceRow"}, '
+        '{{name, PathWithoutTrailingSeparator(folderPath), importStatusOut, "' + A27B_NOROWS_ERROR + '", 1}})\n'
+        '                in if noRows then placeholder else withSourceRow\n'
+        '        in result,\n')
+    return raw[:p_start] + parse + raw[p_end:]
+
+
+def _a27b_normalized_source(n: str) -> str:
+    w = 'qry_NormalizedSource'
+    # B05: copies of one canonical header merge in a27b_header_rank order, never in combined column order.
+    n = _a27b_sub(n, '        let cols = List.Select(SrcCols, (c) => HdrTarget(c) = t),\n',
+        '        let // a27b (B05): one precedence contract for every file: direct name before copies, exact spelling, then ordinal name\n'
+        '            HdrCopy = (c as text) as number => let k = HdrLower(HdrCollapse(c)), len = Text.Length(k) in\n'
+        '                if Record.HasFields(HdrCanon, k) then 0\n'
+        '                else if len >= 3 and HdrDigit(Text.End(k, 1)) and (Text.At(k, len - 2) = "." or Text.At(k, len - 2) = "_") then Number.FromText(Text.End(k, 1))\n'
+        '                else if len >= 4 and HdrDigit(Text.End(k, 1)) and HdrDigit(Text.At(k, len - 2)) and (Text.At(k, len - 3) = "." or Text.At(k, len - 3) = "_") then Number.FromText(Text.End(k, 2))\n'
+        '                else 99,\n'
+        '            cols = List.Sort(List.Select(SrcCols, (c) => HdrTarget(c) = t), (a, b) => let ca = HdrCopy(a), cb = HdrCopy(b), ea = if a = t then 0 else 1, eb = if b = t then 0 else 1\n'
+        '                in if ca <> cb then Value.Compare(ca, cb) else if ea <> eb then Value.Compare(ea, eb) else Comparer.Ordinal(a, b)),\n', w)
+    # D3 decision table.
+    n = _a27b_sub(n,
+        '            // a26b (D3): Critical/High with no Plugin ID and no CVE goes to the Vulnerability POAM, flagged\n'
+        '            unclassified = List.Contains({"Critical","High"}, sev) and plugin0 = "" and cve = "" and List.Contains({"Unknown","Informational"}, family0),\n'
+        '            family = if unclassified then "Vulnerability" else family0,\n',
+        '            // a27b (D3 decision table, both lanes): no finding content -> Source Pivot Only; no Plugin ID, no CVE and not\n'
+        '            // identified as Compliance/Application: Critical/High -> Vulnerability POAM (Unclassified), else Needs Classification\n'
+        '            metaCount = List.Count(List.Select(List.Transform(' + _a26b_m_list(A27B_METADATA_COLUMNS) + ', (nm) => fxSafeText(Record.FieldOrDefault(r, nm, null))), each _ <> "")),\n'
+        '            // a27b: metaCount is read only for rows with at most 5 non-empty fields (M `and` short-circuits; let is lazy)\n'
+        '            blank = List.Count(allTextValues) <= 5 and List.Count(allTextValues) <= metaCount,\n'
+        '            noId = plugin0 = "" and cve = "" and List.Contains({"Vulnerability","Unknown","Informational"}, family0),\n'
+        '            unclassified = List.Contains({"Critical","High"}, sev) and noId and not blank,\n'
+        '            needsClass = noId and not blank and not unclassified and family0 <> "Unknown",\n'
+        '            family = if blank then "Informational" else if unclassified then "Vulnerability" else if needsClass then "Unknown" else family0,\n', w)
+    n = _a27b_sub(n, '            confidence = if unclassified then "Low" else if provenance<>"Unknown" then "High"',
+                  '            confidence = if unclassified or needsClass or blank then "Low" else if provenance<>"Unknown" then "High"', w)
+    n = _a27b_sub(n, '            routeReason = if unclassified then "Critical/High finding with no Plugin ID or CVE: Vulnerability POAM, unclassified (D3)"\n',
+                  '            routeReason = if blank then "' + A27B_REASON_BLANK + '"\n'
+                  '                          else if unclassified then "Critical/High finding with no Plugin ID or CVE: Vulnerability POAM, unclassified (D3)"\n'
+                  '                          else if needsClass then "' + A27B_REASON_NEEDS_CLASS + '"\n', w)
+    return n
+
+
+def _a27b_patch_queries(q: Dict[str, str]) -> Dict[str, str]:
+    out = dict(q)
+    out['qry_RawSource'] = _a27b_raw_source(out['qry_RawSource'])
+    out['qry_NormalizedSource'] = _a27b_normalized_source(out['qry_NormalizedSource'])
+    # B5 / R2 B1: surrogate-safe cut guards without Character.ToNumber.
+    out['fxNormOutput'] = _a27b_sub(out['fxNormOutput'],
+        '    hi = if Text.Length(collapsed) > 500 then Character.ToNumber(Text.At(collapsed, 499)) else 0,\n'
+        '    cut = if Text.Length(collapsed) <= 500 then collapsed else Text.Start(collapsed, if hi >= 55296 and hi <= 56319 then 499 else 500)\n',
+        '    // a27b: units 499/500 one surrogate pair -> cut at 499 (reads UTF-16 bytes: safe on a lone surrogate half)\n'
+        '    cut = if Text.Length(collapsed) <= 500 then collapsed else Text.Start(collapsed, if ' + _a27b_cut('collapsed', '499') + ' then 499 else 500)\n', 'fxNormOutput')
+    out['fxMakeFindingKey'] = _a27b_sub(out['fxMakeFindingKey'],
+        '    hi = if Text.Length(t) > 180 then Character.ToNumber(Text.At(t, 179)) else 0,\n'
+        '    cut = if Text.Length(t) <= 180 then t else Text.Start(t, if hi >= 55296 and hi <= 56319 then 179 else 180)\n',
+        '    // a27b: units 179/180 one surrogate pair -> cut at 179 (reads UTF-16 bytes: safe on a lone surrogate half)\n'
+        '    cut = if Text.Length(t) <= 180 then t else Text.Start(t, if ' + _a27b_cut('t', '179') + ' then 179 else 180)\n', 'fxMakeFindingKey')
+    out['fxCapText'] = _a27b_sub(out['fxCapText'],
+        '            u = Character.ToNumber(Text.At(t, k0 - 1)),\n'
+        '            k = if u >= 55296 and u <= 56319 then k0 - 1 else k0\n',
+        '            // a27b: units k0-1/k0 one surrogate pair -> keep k0-1 units (reads UTF-16 bytes: safe on a lone surrogate half)\n'
+        '            k = if ' + _a27b_cut('t', 'k0 - 1') + ' then k0 - 1 else k0\n', 'fxCapText')
+    # M2 / M06: Baseline unions keep the "(+N more)" marker and stay under the cell limit.
+    out['fxSplitJoin'] = A27B_M_FX_SPLIT_JOIN
+    out['fxJoinCappedPlus'] = A27B_M_FX_JOIN_CAPPED_PLUS
+    # R4 F6: no CVE- in the text -> no tokenizing.
+    out['fxCVEList'] = _a27b_sub(out['fxCVEList'],
+        '    toks = List.Select(Text.SplitAny(fxSafeText(value), delims), each Text.Length(_) >= 13),\n',
+        '    // a27b (R4 F6): a token survives Norm only with a CVE- head, so text without "cve-" (any ASCII case) has none\n'
+        '    toks = if not Text.Contains(fxSafeText(value), "cve-", Comparer.OrdinalIgnoreCase) then {} else List.Select(Text.SplitAny(fxSafeText(value), delims), each Text.Length(_) >= 13),\n', 'fxCVEList')
+    # R2 m1: ASCII digits only in dates.
+    out['fxParseDate'] = _a27b_sub(out['fxParseDate'],
+        '    num = (x as text) as nullable number => try Int64.From(Number.FromText(x, "en-US")) otherwise null,\n',
+        '    // a27b (R2 m1): ASCII digits only (Python: x.isascii() and x.isdigit()); "2026." or "1e1" is not a number\n'
+        '    num = (x as text) as nullable number => if x <> "" and Text.Select(x, {"0".."9"}) = x then Number.FromText(x, "en-US") else null,\n', 'fxParseDate')
+    # R2 m4: NewWindowDays digits (optionally ".000"), else 35.
+    out['fxNewWindowDays'] = _a27b_sub(out['fxNewWindowDays'],
+        '    n = try Number.From(fxSafeText(v), "en-US") otherwise null\n',
+        '    // a27b (R2 m4): ASCII digits, optionally "." and zeros; "1,4", "1e1" or "2.5" -> default (Python a26c_new_window_days)\n'
+        '    t = fxSafeText(v),\n'
+        '    parts = Text.Split(t, "."),\n'
+        '    whole = parts{0},\n'
+        '    frac = if List.Count(parts) = 2 then parts{1} else "",\n'
+        '    ok = List.Count(parts) <= 2 and whole <> "" and Text.Select(whole, {"0".."9"}) = whole and Text.Select(frac, {"0".."9"}) = frac,\n'
+        '    n = if not ok then null else if Text.Remove(frac, {"0"}) <> "" then -1 else Number.FromText(whole, "en-US")\n', 'fxNewWindowDays')
+    # R3-4: Baseline rows are found by FindingKey too (a Baseline row merges every passing POAMRowKey).
+    out['qry_RouteReconciliation'] = _a27b_sub(out['qry_RouteReconciliation'],
+        '    Result = Table.AddColumn(Expanded,"RouteResult",each if fxSafeText([ActualRoute])="" then "ORPHAN"',
+        '    // a27b (R3-4): a row expected on the Compliance Baseline is also found there by its FindingKey\n'
+        '    BaseFindings = Table.Buffer(Table.Distinct(Table.SelectColumns(Table.SelectRows(qry_ComplianceBaseline, each fxSafeText([FindingKey]) <> ""), {"FindingKey"}))),\n'
+        '    JoinedBase = Table.NestedJoin(Expanded, {"FindingKey"}, BaseFindings, {"FindingKey"}, "_Base", JoinKind.LeftOuter),\n'
+        '    WithBase = Table.RemoveColumns(Table.AddColumn(JoinedBase, "_Act", each let a = List.Select(Text.Split(fxSafeText([ActualRoute]), "; "), each _ <> ""), '
+        'add = fxSafeText([ExpectedRoute]) = "Compliance Baseline" and not Table.IsEmpty([_Base]) and not List.Contains(a, "Compliance Baseline") '
+        'in Text.Combine(List.Sort(if add then a & {"Compliance Baseline"} else a), "; "), type text), {"_Base","ActualRoute"}),\n'
+        '    Rebased = Table.RenameColumns(WithBase, {{"_Act", "ActualRoute"}}),\n'
+        '    Result = Table.AddColumn(Rebased,"RouteResult",each if fxSafeText([ActualRoute])="" then "ORPHAN"', 'qry_RouteReconciliation')
+    # R2 m3: culture-independent upper case (F1-owned functions excluded: requested from F1).
+    for name in list(out):
+        if name not in A27B_F1_OWNED_QUERIES and 'Text.Upper(' in out[name]:
+            out[name] = a27b_culture_free_upper(out[name])
+    return out
+
+
+def _a27b_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
+    checks: Dict[str, Any] = {}
+    raw = q.get('qry_RawSource', '')
+    cut_fns = ('fxNormOutput', 'fxMakeFindingKey', 'fxCapText')
+    checks['a27b_cut_guards_never_character_tonumber'] = all('Character.ToNumber' not in q.get(n, '') and 'TextEncoding.Unicode' in q.get(n, '') for n in cut_fns)
+    checks['a27b_rawsource_best_header_line'] = 'List.PositionOf(hits, best)' in raw and A26A_HEADER_SCAN_LINES >= 100
+    checks['a27b_rawsource_utf8_fffd_kept'] = 'replaced > literal' in raw and decode_source_bytes('Plugin ID,Severity\r\n1,\ufffd\r\n'.encode())['Encoding'] == 'UTF-8'
+    checks['a27b_rawsource_stray_nul_not_utf16'] = decode_source_bytes(b'P\x00lugin ID,Severity\r\n1,High\r\n')['Encoding'] == 'UTF-8'
+    checks['a27b_rawsource_reserved_headers_renamed'] = 'A27bExportName' in raw and a27b_export_name(' sourcefile ') == ' sourcefile ' + A27B_EXPORT_SUFFIX
+    checks['a27b_rawsource_norows_visible'] = '"Imported_NOROWS"' in raw and 'NOIDCOLUMN' in raw
+    checks['a27b_rawsource_direct_binary_parse'] = 'Csv.Document(decoded[Value][Body]' in raw and 'Encoding=decoded[Value][Encoding]' in raw
+    checks['a27b_header_precedence_position_free'] = 'HdrCopy = (c as text)' in q.get('qry_NormalizedSource', '') and _a26b_canonical_row({'PLUGIN OUTPUT': 'b', 'Plugin Output': 'a'}) == {'Plugin Output': 'a'}
+    checks['a27b_d3_decision_table'] = ('needsClass = noId and not blank' in q.get('qry_NormalizedSource', '')
+                                        and _a26b_unclassified_reroute({'SourceFamily': 'Informational'}, 'Medium', '', '', {'Plugin Name': 'x'})['ExpectedRoute'] == 'Needs Classification')
+    checks['a27b_split_join_keeps_marker'] = 'fxJoinCappedPlus(entries, extra)' in q.get('fxSplitJoin', '') and _a26b_split_join(['a; ... (+3 more)']) == 'a; ... (+3 more)'
+    checks['a27b_canonical_registry_covers_lookups'] = all(_a26b_header_key(x) in _A26B_CANON_BY_KEY for x in tuple(A26C_LAST_OBSERVED_ALIASES) + ('Endpoint', 'Line Number'))
+    checks['a27b_no_culture_dependent_upper'] = not any(re.search(r'Text\.Upper\([^(),]*\)', b) for name, b in q.items() if name not in A27B_F1_OWNED_QUERIES)
+    return checks
+
+
+_a27b_prev_build_pq_queries = build_pq_queries
+
+
+def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
+    q = _a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book)))
+    defects = [f'{name}: {err}' for name, body in q.items() for err in _m_balance_errors(body)]
+    if defects:
+        raise RuntimeError('a27b: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))
+    return q
+
+
+# ---------------------------------------------------------------------------
+# a27c (RC2 F3): exact non-volatile distinct counts, new summary cards, provenance, deferred companion.
+# ---------------------------------------------------------------------------
+A27C_DISTINCT_KEY_CHARS = 120          # MATCH lookup values must stay under 255 characters after escaping
+A27C_MATCH_CONFLICT = 'Conflict \u2013 not applied'
+A27C_MATCH_ID_CHANGED = 'Still detected \u2013 ID changed'
+A27C_DIRECT_METRIC_KEYS = ('compliance.open_plugins', 'compliance.baseline_plugins', 'compliance.open_controls',
+                           'compliance.baseline_controls', 'vulnerability.open_plugins', 'application.open_plugins')
+A27C_CARD_KEYS = ('manual.conflict_not_applied', 'manual.id_changed', 'input.noheader_files', 'input.warning_files')
+A27C_PROVENANCE_SCHEMA = 'forge-build-provenance/1'
+A27C_PENDING_SUFFIX = '.PENDING_WORKFLOW_GATE.xlsx'
+_A27C_ERROR_TEXT = ('#DIV/0!', '#N/A', '#NAME?', '#NULL!', '#NUM!', '#REF!', '#VALUE!', '#SPILL!', '#CALC!', '#GETTING_DATA')
+
+
+def a27c_is_excel_error(v: Any) -> bool:
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int) and v in _XL_ERROR_CODES:
+        return True
+    return isinstance(v, str) and v.strip().upper() in _A27C_ERROR_TEXT
+
+
+def _a27c_direct_ref(tbl: str, col: str) -> str:
+    if tbl not in ES_ALLOWED_TABLES:
+        raise ValueError(f'Executive Summary may only read the loaded tables, not {tbl}')
+    if any(ch in col for ch in "[]#'"):
+        raise ValueError(f'a27c: column name needs structured-reference escaping: {col}')
+    return f'{tbl}[{col}]'
+
+
+def _a27c_cond(tbl: str, field: str, crits: List[Tuple[str, str]]) -> str:
+    parts = [f'({_a27c_direct_ref(tbl, field)}<>"")']
+    for col, crit in crits:
+        if any(ch in crit for ch in '*?~'):
+            raise ValueError('a27c: distinct-count conditions must not use wildcards')
+        r = _a27c_direct_ref(tbl, col)
+        if crit == '<>':
+            parts.append(f'({r}<>"")')
+        elif crit.startswith('<>'):
+            parts.append(f'({r}<>{_es_q(crit[2:])})')
+        else:
+            parts.append(f'({r}={_es_q(crit.lstrip("="))})')
+    return '*'.join(parts)
+
+
+def _a27c_enc(x: str) -> str:
+    # ~ * ? become CHAR(2)-escapes in lookup value AND lookup array: MATCH never sees a wildcard.
+    return f'SUBSTITUTE(SUBSTITUTE(SUBSTITUTE({x},"~",CHAR(2)&"1"),"*",CHAR(2)&"2"),"?",CHAR(2)&"3")'
+
+
+def a27c_distinct_formula(tbl: str, field: str, crits: List[Tuple[str, str]]) -> str:
+    """Distinct non-blank `field` (first 120 chars, case-insensitive) among rows meeting `crits`.
+
+    Non-volatile (direct structured references, no INDIRECT/OFFSET) and legacy-safe (no dynamic
+    arrays, no IF over arrays, everything inside SUMPRODUCT). Non-qualifying rows get the key
+    CHAR(1)&ROW(), which no data value can equal (the writer removes control characters)."""
+    k = _a27c_direct_ref(tbl, field)
+    cond = _a27c_cond(tbl, field, crits)
+    ck = f'REPT(LEFT({k},{A27C_DISTINCT_KEY_CHARS}),{cond})&REPT(CHAR(1)&ROW({k}),1-{cond})'
+    e = _a27c_enc(ck)
+    # A one-row table (an empty query table keeps one blank row) makes ck a scalar, and MATCH needs an
+    # array as lookup_array; IF is lazy, so the MATCH branch is evaluated only for two or more rows.
+    return f'IF(ROWS({k})=1,SUMPRODUCT({cond}),SUMPRODUCT({cond}*(MATCH({e},{e},0)=ROW({k})-MIN(ROW({k}))+1)))'
+
+
+def _a27c_cell_equals(v: Any, crit: str) -> bool:
+    # array comparison semantics: text compared case-insensitively, no wildcards, no coercion of text
+    return (not _xl_is_blank(v)) and _xl_text(v).lower() == crit.lower()
+
+
+def a27c_python_distinct(rows: List[Dict[str, Any]], field: str, crits: List[Tuple[str, str]]) -> int:
+    seen = set()
+    for r in rows:
+        v = r.get(field)
+        if _xl_is_blank(v):
+            continue
+        ok = True
+        for col, crit in crits:
+            c = r.get(col)
+            if crit == '<>':
+                ok = not _xl_is_blank(c)
+            elif crit.startswith('<>'):
+                ok = not _a27c_cell_equals(c, crit[2:])
+            else:
+                ok = _a27c_cell_equals(c, crit.lstrip('='))
+            if not ok:
+                break
+        if ok:
+            seen.add(_xl_text(v)[:A27C_DISTINCT_KEY_CHARS].lower())
+    return len(seen)
+
+
+def a27c_validate_direct_metric(key: str, formula: str) -> List[str]:
+    if key not in A27C_DIRECT_METRIC_KEYS:
+        return []
+    out = []
+    if any(bad in formula.upper() for bad in ('INDIRECT(', 'OFFSET(', 'COUNTIF', 'TODAY(', 'NOW(', 'RAND(')):
+        out.append(f'{key} distinct count is volatile or uses COUNTIF criteria semantics')
+    if 'MATCH(' not in formula or 'CHAR(2)' not in formula:
+        out.append(f'{key} distinct count is not the a27c exact MATCH formula')
+    for t in re.findall(r'\b(tbl[A-Za-z0-9_]+)\[', formula):
+        if t not in ES_ALLOWED_TABLES:
+            out.append(f'{key} reads {t}')
+    return out
+
+
+def _a27c_file_count(pattern: str) -> str:
+    # F2 contract: one Raw Source row per file has SourceRow 2 (first data row) or 1 (ERROR row / NOROWS placeholder).
+    return (es_countifs_formula('tblRawSource', [('SourceRow', '2'), ('ImportStatus', pattern)]) + '+'
+            + es_countifs_formula('tblRawSource', [('SourceRow', '1'), ('ImportStatus', pattern)]))
+
+
+def _a27c_python_file_count(manifest: List[Dict[str, Any]], tokens: Tuple[str, ...]) -> int:
+    """Files whose per-row ImportStatus carries every token (tokens in F2's fixed order)."""
+    n = 0
+    for m in manifest or []:
+        st = safe_text(m.get('RowImportStatus') or m.get('ImportStatus'))
+        parts = st.split('_')[1:] if st.startswith('Imported_') else []
+        has_row = int(m.get('Rows') or 0) > 0 or 'NOROWS' in parts
+        if has_row and all(t in parts for t in tokens):
+            n += 1
+    return n
+
+
+def a27c_add_summary_cards(ws, b, ctx) -> None:
+    """Manual State conflicts / ID changes (F1, D5) and import-warning files (F2), rows 66-69 and an ACTION line.
+
+    Import warning tokens (F2, both lanes): NOHEADER, NOIDCOLUMN, NOROWS in Raw Source ImportStatus
+    ("Imported_" + tokens in a fixed order). Distinct warning files by inclusion-exclusion over the three."""
+    man = ctx.manifest or []
+    nh, nid, nr = '*NOHEADER*', '*NOIDCOLUMN*', '*NOROWS*'
+    plus = [nh, nid, nr, '*NOHEADER*NOIDCOLUMN*NOROWS*']
+    minus = ['*NOHEADER*NOIDCOLUMN*', '*NOHEADER*NOROWS*', '*NOIDCOLUMN*NOROWS*']
+    distinct_f = '+'.join(_a27c_file_count(x) for x in plus) + '-' + '-'.join(f'({_a27c_file_count(x)})' for x in minus)
+    distinct_v = sum(1 for m in man if any(t in (safe_text(m.get('RowImportStatus') or m.get('ImportStatus')).split('_')[1:]
+                                                 if safe_text(m.get('RowImportStatus') or m.get('ImportStatus')).startswith('Imported_') else [])
+                                           for t in ('NOHEADER', 'NOIDCOLUMN', 'NOROWS'))
+                     and (int(m.get('Rows') or 0) > 0 or 'NOROWS' in safe_text(m.get('RowImportStatus') or m.get('ImportStatus'))))
+    cards = [('manual.conflict_not_applied', 'Manual State conflicts \u2013 not applied',
+              # a27d: F1 emits two refusal statuses; count every 'Conflict...' value.
+              ctx.count('tblManualState', [('MatchStatus', 'Conflict*')]),
+              'Manual State rows whose MatchStatus starts with "Conflict" (D5: never transferred)'),
+             ('manual.id_changed', 'Still detected \u2013 ID changed',
+              ctx.count('tblManualState', [('MatchStatus', A27C_MATCH_ID_CHANGED)]),
+              f'Manual State rows, MatchStatus "{A27C_MATCH_ID_CHANGED}"'),
+             ('input.noheader_files', 'Files without a recognised header',
+              (_a27c_file_count(nh), _a27c_python_file_count(man, ('NOHEADER',))),
+              'Raw Source files whose ImportStatus contains NOHEADER (line 1 read as the header)'),
+             ('input.warning_files', 'Files with import warnings',
+              (distinct_f, distinct_v),
+              'Distinct files flagged NOHEADER, NOIDCOLUMN or NOROWS (check them: findings may be missing)')]
+    for r, (key, label, fv, basis) in enumerate(cards, start=66):
+        ws.cell(r, 8).value = label
+        b.put(key, f'I{r}', fv, 'Closures and Data Quality', label, basis)
+        ws.cell(r, 10).value = basis
+    c = b.cells['manual.conflict_not_applied']
+    ws.merge_cells('A18:L18')
+    ws['A18'] = (f'=IF({c}>0,"ACTION: "&{c}&" Manual State row(s) conflict and were NOT applied - see Manual State, '
+                 f'MatchStatus.","No Manual State conflicts.")')
+    ws['A18'].font = Font(bold=True, color='C00000', size=11)
+
+
+def a27c_read_direct_summary_formulas(xlsx_path: Path) -> Dict[str, str]:
+    """{cell: formula} of the summary cells that use direct table references (read with openpyxl)."""
+    reg = read_executive_summary_registry(xlsx_path)
+    wanted = {spec['cell']: key for key, spec in reg.items() if key in A27C_DIRECT_METRIC_KEYS}
+    wb = load_workbook(xlsx_path, read_only=False, data_only=False)
+    try:
+        ws = wb[ES_SHEET]
+        out = {addr: ws[addr].value for addr in wanted}
+    finally:
+        wb.close()
+    bad = [a for a, f in out.items() if not (isinstance(f, str) and f.startswith('=') and 'MATCH(' in f)]
+    if bad or len(out) != len(A27C_DIRECT_METRIC_KEYS):
+        raise RuntimeError(f'a27c: direct summary formulas missing or malformed: {bad or sorted(out)}')
+    return out
+
+
+def _a27c_post_load_summary_formulas_com(wb, formulas: Dict[str, str], mark=None) -> None:
+    """COM: the bindings deleted and re-created the output tables; re-apply the direct-reference formulas."""
+    if len(formulas or {}) != len(A27C_DIRECT_METRIC_KEYS):
+        raise RuntimeError('a27c: Executive Summary direct formulas were not read from the static workbook')
+    try:
+        ws = wb.Worksheets(ES_SHEET)
+        for addr, formula in formulas.items():
+            ws.Range(addr).Formula = formula
+        if mark:
+            mark('A27C_SUMMARY_FORMULAS_DONE', cells=len(formulas))
+    except Exception as exc:
+        if mark:
+            mark('A27C_SUMMARY_FORMULAS_FAIL', error=str(exc)[:200])
+        raise RuntimeError('a27c: Executive Summary distinct-count formulas could not be applied: ' + str(exc))
+
+
+def a27c_pending_companion_path(book: Path) -> Path:
+    return book.with_name(book.stem + A27C_PENDING_SUFFIX)
+
+
+def a27c_file_sha256(path: Any) -> str:
+    try:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return ''
+
+
+def a27c_lf_sha256(path: Any) -> str:
+    """SHA-256 with CRLF and CR normalised to LF: equal on a Windows autocrlf checkout and on Linux."""
+    try:
+        data = Path(path).read_bytes()
+    except Exception:
+        return ''
+    return hashlib.sha256(data.replace(b'\r\n', b'\n').replace(b'\r', b'\n')).hexdigest()
+
+
+def a27c_input_files(input_dir: Path) -> List[Path]:
+    """The files both lanes read (same filter as load_source_rows / qry_RawSource)."""
+    input_dir = Path(input_dir).absolute()
+    return sorted((p for p in input_dir.rglob('*') if p.is_file() and p.suffix.lower() in {'.csv', '.txt'} and not p.name.startswith('~$')),
+                  key=lambda p: p.relative_to(input_dir).as_posix())
+
+
+def a27c_input_manifest_fingerprint(input_dir: Path) -> Dict[str, Any]:
+    """Location-independent: relative path, size and SHA-256 of every input file."""
+    input_dir = Path(input_dir).absolute()
+    lines = []
+    for p in a27c_input_files(input_dir):
+        lines.append(f'{p.relative_to(input_dir).as_posix()}\t{p.stat().st_size}\t{a27c_file_sha256(p)}\n')
+    return {'fingerprint': hashlib.sha256(''.join(lines).encode('utf-8')).hexdigest(), 'files': len(lines)}
+
+
+def a27c_git_state(repo: Path) -> Dict[str, Any]:
+    def git(*a):
+        r = subprocess.run(['git', '-C', str(repo), *a], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        return r.returncode, r.stdout.strip()
+    try:
+        code, head = git('rev-parse', 'HEAD')
+        if code != 0:
+            return {'candidate_commit': '', 'git_error': 'not a git checkout'}
+        code, dirty = git('status', '--porcelain', '--untracked-files=no', '--', 'src', 'tools')
+        return {'candidate_commit': head, 'candidate_tree_dirty': bool(dirty) if code == 0 else True}
+    except Exception as exc:
+        return {'candidate_commit': '', 'git_error': str(exc)[:200]}
+
+
+def a27c_provenance(args, executed_script: Path, xlsx: Path, com_result: Dict[str, Any], metrics: Dict[str, Any]) -> Dict[str, Any]:
+    import uuid
+    repo = Path(executed_script).resolve().parents[1]
+    prod = safe_text((com_result.get('release_package') or {}).get('path')) if com_result.get('success') else ''
+    ref = safe_text(com_result.get('python_reference'))
+    pending = safe_text(metrics.get('state_commit_pending'))
+    out = {'schema': A27C_PROVENANCE_SCHEMA, 'build_id': uuid.uuid4().hex, 'version': VERSION, 'run_id': args.run_id,
+           'environment': args.environment, 'generator': str(executed_script),
+           'generator_sha256': a27c_file_sha256(executed_script), 'generator_sha256_lf': a27c_lf_sha256(executed_script),
+           'input_dir': str(Path(args.input_dir).absolute()), 'static_xlsx_sha256': a27c_file_sha256(xlsx),
+           'python_reference': ref, 'python_reference_sha256': a27c_file_sha256(ref) if ref else '',
+           'prod_workbook': prod, 'prod_workbook_sha256': a27c_file_sha256(prod) if prod else '',
+           'companion_pending': pending, 'companion_pending_sha256': a27c_file_sha256(pending) if pending else '',
+           'companion_final': safe_text(metrics.get('baseline_book')) if pending else ''}
+    out.update(a27c_git_state(repo))
+    try:
+        fp = a27c_input_manifest_fingerprint(Path(args.input_dir))
+        out['input_manifest_fingerprint'], out['input_manifest_files'] = fp['fingerprint'], fp['files']
+    except Exception as exc:
+        out['input_manifest_fingerprint'], out['input_manifest_error'] = '', str(exc)[:200]
+    return out
+
+
+def _a27c_integrity_checks(es_wb) -> Dict[str, Any]:
+    import inspect as _inspect
+    checks: Dict[str, Any] = {}
+    com_src = _inspect.getsource(_excel_com_embed_inline)
+    checks['com_reapplies_summary_direct_formulas'] = ('_a27c_post_load_summary_formulas_com(wb, a27c_direct_formulas, mark)' in com_src
+                                                        and com_src.index('_a27c_post_load_summary_formulas_com(')
+                                                        < com_src.index('es_check_live_values_com(wb, es_expected)'))
+    ws = es_wb[ES_SHEET]
+    reg = {r[0]: r[4] for r in es_wb[ES_SOURCE_SHEET].iter_rows(min_row=2, values_only=True) if r and r[0]}
+    distinct = [ws[reg[k]].value for k in A27C_DIRECT_METRIC_KEYS if k in reg]
+    checks['summary_distinct_counts_exact_and_non_volatile'] = (len(distinct) == len(A27C_DIRECT_METRIC_KEYS) and all(
+        isinstance(f, str) and not a27c_validate_direct_metric(A27C_DIRECT_METRIC_KEYS[0], f) for f in distinct))
+    checks['summary_has_conflict_and_noheader_cards'] = all(k in reg for k in A27C_CARD_KEYS)
+    main_src = _inspect.getsource(main)
+    checks['companion_deferred_to_workflow_gate'] = "metrics['state_commit'] = 'PENDING_WORKFLOW_GATE'" in main_src and "'PASS_AFTER_NATIVE_CERTIFICATION'" not in main_src
+    checks['gate_result_records_provenance'] = "result['provenance'] = a27c_provenance(" in main_src
+    return checks
+
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == '--_com-helper':
         _com_helper_entry(Path(sys.argv[2]))
@@ -6717,8 +8875,11 @@ def main():
             certified = Path(com_result['xlsm'])
             baseline_rows = read_sheet_rows(certified, 'Compliance Baseline')
             manual_rows = read_sheet_rows(certified, 'Manual State')
-            save_baseline_book(Path(metrics['baseline_book']), baseline_rows, None, manual_rows)
-            metrics['state_commit'] = 'PASS_AFTER_NATIVE_CERTIFICATION'
+            # a27c: never replace the companion before the Dev workflow gate passes; the gate promotes it.
+            pending = a27c_pending_companion_path(Path(metrics['baseline_book']))
+            save_baseline_book(pending, baseline_rows, None, manual_rows)
+            metrics['state_commit'] = 'PENDING_WORKFLOW_GATE'
+            metrics['state_commit_pending'] = str(pending)
             metrics['state_commit_rows'] = {'compliance_baseline': len(baseline_rows), 'manual_state': len(manual_rows)}
         except Exception as exc:
             metrics['state_commit'] = 'FAIL'
@@ -6747,6 +8908,7 @@ def main():
     except Exception:
         executed_script_sha256 = ''
     result = {'release_status': release_status, 'release_blockers': release_blockers, 'version': VERSION, 'profile': PROFILE_NAME, 'build': BUILD_NAME, 'generated': dt.datetime.now().isoformat(timespec='seconds'), 'artifact_mode': artifact_mode, 'power_query_live': bool(com_result.get('success')), 'operator_refresh_allowed': bool(com_result.get('success')), 'executed_script': str(executed_script), 'executed_script_sha256': executed_script_sha256, 'static_xlsx': str(xlsx), 'final_workbook': final_path, 'metrics': metrics, 'excel_com_full_mode': com_result}
+    result['provenance'] = a27c_provenance(args, executed_script, xlsx, com_result, metrics)  # a27c
     gate = Path(args.out_dir) / f"FORGE_{VERSION.replace('.', '_').replace(' ', '_')}_{args.run_id}_GATE_RESULT.json"
     gate.write_text(json.dumps(result, indent=2), encoding='utf-8')
     if not com_result.get('success') and (not args.static_fallback):

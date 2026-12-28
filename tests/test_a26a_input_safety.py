@@ -77,7 +77,7 @@ def cli_build(tmp_path, files=None, input_dir=None):
     write_inputs(inp, files or {})
     r = subprocess.run([sys.executable, "-B", str(GEN), "--input-dir", str(inp), "--out-dir", str(out),
                         "--run-id", "T01", "--environment", "TEST", "--static-only"],
-                       capture_output=True, text=True, timeout=900)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     gates = list(out.glob("*_GATE_RESULT.json")) if out.exists() else []
     gate = json.loads(gates[0].read_text(encoding="utf-8")) if gates else None
     return r.returncode, r.stderr[-1500:], gate, (Path(gate["final_workbook"]) if gate else None)
@@ -179,7 +179,7 @@ def test_failed_file_reaches_gate_as_release_blocker(tmp_path):
         "m.decode_source_bytes = bad\n"
         "m.main()\n", encoding="utf-8")
     out = tmp_path / "out"
-    r = subprocess.run([sys.executable, "-B", str(runner), str(inp), str(out)], capture_output=True, text=True, timeout=600)
+    r = subprocess.run([sys.executable, "-B", str(runner), str(inp), str(out)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     assert r.returncode == 0, r.stderr[-1500:]
     gate = json.loads(next(out.glob("*_GATE_RESULT.json")).read_text(encoding="utf-8"))
     assert gate["metrics"]["import_errors"] == [{"SourceFile": "b.csv", "ImportError": "synthetic parse failure"}]

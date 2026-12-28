@@ -1,0 +1,2 @@
+Plugin ID,Plugin Name,Severity,Host,IP Address,Solution,First Observed,Plugin Output,PLUGIN OUTPUT
+270101,Synthetic plugin 270101,High,dup-a.example.test,192.0.2.41,Apply,2026-11-02,A canonical spelling wins,A upper-case copy loses

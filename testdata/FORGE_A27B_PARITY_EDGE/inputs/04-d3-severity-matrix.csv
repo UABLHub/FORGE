@@ -1,0 +1,11 @@
+Severity,Name,Host,IP Address,First Observed,Rule ID,CCI,Compliance Result,Project,Repository,CWE,CVE
+Critical,D3 critical no id,d3.example.test,198.51.100.10,2026-11-02,,,,,,,
+High,D3 high no id,d3.example.test,198.51.100.10,2026-11-02,,,,,,,
+Medium,D3 medium no id,d3.example.test,198.51.100.10,2026-11-02,,,,,,,
+Low,D3 low no id,d3.example.test,198.51.100.10,2026-11-02,,,,,,,
+Info,D3 info no id,d3.example.test,198.51.100.10,2026-11-02,,,,,,,
+,D3 no severity no id,d3.example.test,198.51.100.10,2026-11-02,,,,,,,
+,,,,,,,,,,,
+Medium,D3 identified compliance check,d3.example.test,198.51.100.10,2026-11-02,SV-270401r1_rule,CCI-000366,FAILED,,,,
+Medium,D3 identified application finding,d3.example.test,198.51.100.10,2026-11-02,,,,synthetic-app,synthetic-repo,CWE-79,
+Medium,D3 medium with a CVE,d3.example.test,198.51.100.10,2026-11-02,,,,,,,CVE-2026-27040

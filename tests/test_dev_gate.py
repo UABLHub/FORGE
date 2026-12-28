@@ -1,31 +1,16 @@
 """Verdict logic of tools/dev_workflow_gate.py, on simulated Excel reports (no Excel needed)."""
-import importlib.util
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("gate", Path(__file__).resolve().parents[1] / "tools" / "dev_workflow_gate.py")
-gate = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gate)
-
-EXP = {"qry_RawSource": 100, "qry_NormalizedSource": 100, "qry_VulnerabilityPOAM": 20, "qry_CompliancePOAM": 7,
-       "qry_ApplicationPOAM": 0, "qry_ComplianceBaseline": 5}
+# a27c (RC2): the gate's schema is mandatory, so the base report carries every section (gate_fixture).
+from gate_fixture import EXP, complete_report, failed_checks, gate
 
 
 def good_report(rows=None):
-    rows = dict(EXP, **(rows or {}))
-    steps = [{"query": q, "seconds": 3.0, "rows": rows.get(q, 0), "error": ""} for q, _, _ in gate.ORDER]
-    return {"environment": {"macros": "disabled (prod-like)", "fast_combine_under_test": False}, "errors": [],
-            "expected_source": "x_GATE_RESULT.json",
-            "parity": {q: {"columns": ["POAMRowKey"], "missing_in_excel": [], "python_rows": 1, "power_query_rows": 1, "only_python": 0,
-                           "only_power_query": 0, "sample_only_python": [], "sample_only_power_query": []}
-                       for q in gate.PARITY_SHEETS},
-            "tests": {"T1_refresh_in_order": steps, "T2_clear_save_reopen_refresh": [dict(s) for s in steps],
-                      "T2_counts_after_clear": {q: 0 for q, _, _ in gate.ORDER},
-                      "T3_refresh_all": {"seconds": 30, "still_refreshing": [], "probe_errors": [], "counts": {q: rows.get(q, 0) for q, _, _ in gate.ORDER}},
-                      "conditional_formatting": {"Compliance POAM!CAT": {"count": 5, "formulas": ['="CAT I"', '=AND(L2<>"",NOT(OR(L2="CAT I",L2="CAT II")))']}}}}
+    return complete_report(dict(EXP, **(rows or {})))
 
 
 def failed(rep, exp=EXP):
-    return [c["check"] for c in gate.verdict(rep, exp, 180, 900) if not c["pass"]]
+    return failed_checks(rep, exp)
 
 
 def test_good_run_passes():
@@ -39,8 +24,13 @@ def test_empty_compliance_after_refresh_fails_even_if_prebake_was_empty():
             if s["query"] == "qry_CompliancePOAM":
                 s["rows"] = 0
     f = failed(rep)
-    assert any("Compliance POAM non-empty" in c for c in f)
-    assert any("qry_CompliancePOAM rows equal Python build" in c for c in f)
+    # Python had 7 rows: the count comparison fails. RC1 also required "non-empty" unconditionally;
+    # a27c (ChatGPT M10) keeps that only for fixtures that declare it (test_a27c_gate_verdict).
+    # The summary's PQ tracker (7) also disagrees with the gate's own count (0) in both phases.
+    assert f == ["T1_refresh_in_order qry_CompliancePOAM rows equal Python build",
+                 "T2_clear_save_reopen_refresh qry_CompliancePOAM rows equal Python build",
+                 "Executive Summary satisfies the business rules (T1_refresh_in_order)",
+                 "Executive Summary satisfies the business rules (T2_clear_save_reopen_refresh)"]
 
 
 def test_no_python_expectations_fails():
@@ -68,8 +58,9 @@ def test_clear_that_leaves_data_fails():
 
 def test_missing_python_reference_fails():
     rep = good_report()
-    rep.pop("parity")
-    assert "Python reference found for row-by-row parity" in failed(rep)
+    rep.pop("parity_by_phase")
+    rep.pop("python_reference")
+    assert [c for c in failed(rep) if "parity" in c] == [f"row-by-row parity ran after {p}" for p in gate.PHASES]
 
 
 def test_parity_detects_a_changed_cell(tmp_path):
@@ -114,5 +105,5 @@ def test_parity_fails_on_missing_column_and_ignores_list_order(tmp_path):
     res2 = gate.compare_parity(no_sev, ref)
     assert res2["qry_CompliancePOAM"]["missing_in_excel"] == ["Severity"]
     rep = good_report()
-    rep["parity"] = res2
-    assert any("has every Python column" in c for c in failed(rep))
+    rep["parity_by_phase"]["T2_clear_save_reopen_refresh"] = res2
+    assert any("has every Python column" in c and "T2" in c for c in failed(rep))

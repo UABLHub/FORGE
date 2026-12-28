@@ -1,0 +1,2 @@
+PLUGIN ID,plugin name,SEVERITY,host,ip address,plugin output,LAST OBSERVED,endpoint,line number,First Observed
+271401,Synthetic plugin 271401,High,alias.example.test,192.0.2.141,alias case probe,2026-12-01,/synthetic,12,2026-11-02

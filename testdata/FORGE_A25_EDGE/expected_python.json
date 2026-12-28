@@ -11,7 +11,7 @@
   "sheets": {
     "Vulnerability POAM": [
       {
-        "POAM ID": "VUL-10-ME8",
+        "POAM ID": "VUL-10-S2ZANKX8",
         "Plugin ID": "10",
         "CVE": null,
         "Synopsis": "Synthetic plugin 10",
@@ -27,14 +27,18 @@
         "DueDate": "2026-01-22",
         "ActualCompletionDate": null,
         "Admin Comments/Evidence": null,
+        "StableIdentity": "Vulnerability|10||FALLBACK: “SMART QUOTES” — NON BREAKING SPACE",
         "Flags": null,
         "FindingKey": "Vulnerability|10|10|High|Synthetic plugin 10",
         "POAMRowKey": "Vulnerability|10|10|High|Synthetic plugin 10|POAM|FALLBACK: “SMART QUOTES” — NON BREAKING SPACE",
         "EvidenceVariantKeyList": "EV1.VnVsbmVyYWJpbGl0eQ==.MTA=...ZWRnZS16ICgxOTIuMC4yLjIwKQ==.RkFMTEJBQ0s6IOKAnFNNQVJUIFFVT1RFU+KAnSDigJQgTk9OwqBCUkVBS0lORyBTUEFDRQ==; EV1.VnVsbmVyYWJpbGl0eQ==.MTA=...ZWRnZS1hICgxOTIuMC4yLjEwKQ==.RkFMTEJBQ0s6IOKAnFNNQVJUIFFVT1RFU+KAnSDigJQgTk9OwqBCUkVBS0lORyBTUEFDRQ==",
-        "SourceRowCount": 2
+        "SourceRowCount": 2,
+        "ManualStateRow": null,
+        "ManualStateLink": null,
+        "ManualStateNotes": null
       },
       {
-        "POAM ID": "VUL-100-AKF",
+        "POAM ID": "VUL-100-03Q96K43",
         "Plugin ID": "100",
         "CVE": null,
         "Synopsis": "Synthetic plugin 100",
@@ -50,14 +54,18 @@
         "DueDate": "2026-01-22",
         "ActualCompletionDate": null,
         "Admin Comments/Evidence": null,
+        "StableIdentity": "Vulnerability|100||MISSING_HEADER_FALLBACK — “QUOTED”",
         "Flags": null,
         "FindingKey": "Vulnerability|100|100|High|Synthetic plugin 100",
         "POAMRowKey": "Vulnerability|100|100|High|Synthetic plugin 100|POAM|MISSING_HEADER_FALLBACK — “QUOTED”",
         "EvidenceVariantKeyList": "EV1.VnVsbmVyYWJpbGl0eQ==.MTAw...ZWRnZS1odW5kcmVkICgxOTIuMC4yLjEwMCk=.TUlTU0lOR19IRUFERVJfRkFMTEJBQ0sg4oCUIOKAnFFVT1RFROKAnQ==",
-        "SourceRowCount": 1
+        "SourceRowCount": 1,
+        "ManualStateRow": null,
+        "ManualStateLink": null,
+        "ManualStateNotes": null
       },
       {
-        "POAM ID": "VUL-9-3VV",
+        "POAM ID": "VUL-9-ZED4E4H4",
         "Plugin ID": "9",
         "CVE": null,
         "Synopsis": "Synthetic plugin 9",
@@ -73,14 +81,18 @@
         "DueDate": "2026-01-22",
         "ActualCompletionDate": null,
         "Admin Comments/Evidence": null,
+        "StableIdentity": "Vulnerability|9||OUTPUT_WIN_SENTINEL",
         "Flags": null,
         "FindingKey": "Vulnerability|9|9|High|Synthetic plugin 9",
         "POAMRowKey": "Vulnerability|9|9|High|Synthetic plugin 9|POAM|OUTPUT_WIN_SENTINEL",
         "EvidenceVariantKeyList": "EV1.VnVsbmVyYWJpbGl0eQ==.OQ==...ZWRnZS1uaW5lICgxOTIuMC4yLjkp.T1VUUFVUX1dJTl9TRU5USU5FTA==",
-        "SourceRowCount": 1
+        "SourceRowCount": 1,
+        "ManualStateRow": null,
+        "ManualStateLink": null,
+        "ManualStateNotes": null
       },
       {
-        "POAM ID": "VUL-ALPHA-Z5J",
+        "POAM ID": "VUL-ALPHA-HD18Z7K6",
         "Plugin ID": "ALPHA",
         "CVE": null,
         "Synopsis": "Synthetic plugin ALPHA",
@@ -96,16 +108,20 @@
         "DueDate": "2026-01-22",
         "ActualCompletionDate": null,
         "Admin Comments/Evidence": null,
+        "StableIdentity": "Vulnerability|ALPHA||",
         "Flags": null,
         "FindingKey": "Vulnerability|ALPHA|ALPHA|High|Synthetic plugin ALPHA",
         "POAMRowKey": "Vulnerability|ALPHA|ALPHA|High|Synthetic plugin ALPHA|POAM|",
         "EvidenceVariantKeyList": "EV1.VnVsbmVyYWJpbGl0eQ==.QUxQSEE=...ZWRnZS1hbHBoYSAoMTkyLjAuMi4zMCk=.",
-        "SourceRowCount": 1
+        "SourceRowCount": 1,
+        "ManualStateRow": null,
+        "ManualStateLink": null,
+        "ManualStateNotes": null
       }
     ],
     "Compliance POAM": [
       {
-        "POAM ID": "COMP-V-200001-6D8",
+        "POAM ID": "COMP-V-200001-GC0NWRRM",
         "Plugin ID": "200",
         "Control Reference": "V-200001",
         "Compliance Title": "Synthetic failed check",
@@ -128,11 +144,15 @@
         "DueDate": "2026-04-01",
         "ActualCompletionDate": null,
         "Admin Comments/Evidence": null,
+        "StableIdentity": "Compliance|200|V-200001|COMP_OUTPUT_SENTINEL RESULT: PASSED",
         "Flags": null,
         "FindingKey": "Compliance|200|V-200001||Synthetic failed check",
         "POAMRowKey": "Compliance|200|V-200001||Synthetic failed check|POAM|COMP_OUTPUT_SENTINEL RESULT: PASSED",
         "EvidenceVariantKeyList": "EV1.Q29tcGxpYW5jZQ==.MjAw..Vi0yMDAwMDE=.ZWRnZS1jb21wICgxOTIuMC4yLjQwKQ==.Q09NUF9PVVRQVVRfU0VOVElORUwgUkVTVUxUOiBQQVNTRUQ=",
-        "SourceRowCount": 1
+        "SourceRowCount": 1,
+        "ManualStateRow": null,
+        "ManualStateLink": null,
+        "ManualStateNotes": null
       }
     ],
     "Compliance Baseline": [
@@ -156,7 +176,10 @@
         "FindingKey": "Compliance|201|V-200002||Synthetic passed check",
         "POAMRowKey": "Compliance|201|V-200002||Synthetic passed check|POAM|BASELINE_TEXT_SENTINEL RESULT: PASSED",
         "EvidenceVariantKeyList": "EV1.Q29tcGxpYW5jZQ==.MjAx..Vi0yMDAwMDI=.ZWRnZS1iYXNlbGluZSAoMTkyLjAuMi40MSk=.QkFTRUxJTkVfVEVYVF9TRU5USU5FTCBSRVNVTFQ6IFBBU1NFRA==",
-        "SourceRowCount": 1
+        "SourceRowCount": 1,
+        "ManualStateRow": null,
+        "ManualStateLink": null,
+        "ManualStateNotes": null
       }
     ]
   }

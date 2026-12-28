@@ -1,0 +1,3 @@
+Plugin ID,Plugin Name,Severity,Host,IP Address,Solution,First Observed,PLUGIN OUTPUT,Plugin Output
+270102,Synthetic plugin 270102,High,dup-b.example.test,192.0.2.42,Apply,2026-11-02,B upper-case copy loses,B canonical spelling wins
+270103,Synthetic plugin 270103,High,dup-c.example.test,192.0.2.43,Apply,2026-11-02,C only the upper-case copy has a value,
