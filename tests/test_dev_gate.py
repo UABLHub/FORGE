@@ -15,7 +15,7 @@ def good_report(rows=None):
     steps = [{"query": q, "seconds": 3.0, "rows": rows.get(q, 0), "error": ""} for q, _, _ in gate.ORDER]
     return {"environment": {"macros": "disabled (prod-like)", "fast_combine_under_test": False}, "errors": [],
             "expected_source": "x_GATE_RESULT.json",
-            "parity": {q: {"columns": ["POAMRowKey"], "python_rows": 1, "power_query_rows": 1, "only_python": 0,
+            "parity": {q: {"columns": ["POAMRowKey"], "missing_in_excel": [], "python_rows": 1, "power_query_rows": 1, "only_python": 0,
                            "only_power_query": 0, "sample_only_python": [], "sample_only_power_query": []}
                        for q in gate.PARITY_SHEETS},
             "tests": {"T1_refresh_in_order": steps, "T2_clear_save_reopen_refresh": [dict(s) for s in steps],
@@ -94,3 +94,25 @@ def test_parity_detects_a_changed_cell(tmp_path):
     diff = gate.compare_parity(snap, ref)
     assert diff["qry_CompliancePOAM"]["only_python"] == 1 and diff["qry_CompliancePOAM"]["only_power_query"] == 1
     assert diff["qry_VulnerabilityPOAM"]["only_python"] == 0
+
+
+def test_parity_fails_on_missing_column_and_ignores_list_order(tmp_path):
+    import openpyxl
+    ref = tmp_path / "Y_PYTHON_REFERENCE.xlsx"
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    hdr = ["POAMRowKey", "Host (IP)", "Severity"]
+    for sheet in gate.PARITY_SHEETS.values():
+        ws = wb.create_sheet(sheet)
+        ws.append(hdr)
+        ws.append(["k1", "hostA; hostB", "High"])
+    wb.save(ref)
+    reordered = {q: {"header": hdr, "rows": [["k1", "hostB; hostA", "High"]]} for q in gate.PARITY_SHEETS}
+    res = gate.compare_parity(reordered, ref)
+    assert all(r["only_python"] == 0 and not r["missing_in_excel"] for r in res.values()), res
+    no_sev = {q: {"header": ["POAMRowKey", "Host (IP)"], "rows": [["k1", "hostA; hostB"]]} for q in gate.PARITY_SHEETS}
+    res2 = gate.compare_parity(no_sev, ref)
+    assert res2["qry_CompliancePOAM"]["missing_in_excel"] == ["Severity"]
+    rep = good_report()
+    rep["parity"] = res2
+    assert any("has every Python column" in c for c in failed(rep))

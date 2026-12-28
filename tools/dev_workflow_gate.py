@@ -56,7 +56,10 @@ CF_COLUMNS = ["Severity", "CAT", "Status", "SLAStatus"]
 PARITY_SHEETS = {"qry_VulnerabilityPOAM": "Vulnerability POAM", "qry_CompliancePOAM": "Compliance POAM",
                  "qry_ApplicationPOAM": "Application POAM", "qry_ComplianceBaseline": "Compliance Baseline"}
 PARITY_COLUMNS = ["POAMRowKey", "FindingKey", "Plugin ID", "Host (IP)", "Severity", "CAT", "DueDate", "Status",
-                  "Cross Reference", "CAT Source Field", "Scanner Result", "Scanner Result Validation"]
+                  "Cross Reference", "CAT Source Field", "Scanner Result", "Scanner Result Validation",
+                  "EvidenceVariantKeyList"]
+# Multi-value cells: compared as sets, so a different order of the same members is not a mismatch.
+LIST_COLUMNS = {"Host (IP)", "EvidenceVariantKeyList"}
 
 
 def norm_cell(v):
@@ -72,9 +75,17 @@ def norm_cell(v):
     return t
 
 
+def norm_value(col, v):
+    t = norm_cell(v)
+    if col in LIST_COLUMNS and t:
+        import re as _re
+        return "; ".join(sorted(x.strip() for x in _re.split(r"[;\n]", t) if x.strip()))
+    return t
+
+
 def parity_rows(header, rows, cols):
     idx = [header.index(c) for c in cols]
-    return sorted(tuple(norm_cell(r[i]) for i in idx) for r in rows if any(v not in (None, "") for v in r))
+    return sorted(tuple(norm_value(c, r[i]) for c, i in zip(cols, idx)) for r in rows if any(v not in (None, "") for v in r))
 
 
 def compare_parity(excel_snap, reference_path):
@@ -91,10 +102,12 @@ def compare_parity(excel_snap, reference_path):
         ref = list(wb[sheet].iter_rows(values_only=True))
         ref_hdr = [str(h or "") for h in (ref[0] if ref else [])]
         cols = [c for c in PARITY_COLUMNS if c in snap["header"] and c in ref_hdr]
+        # A parity column the Python reference has but Excel lacks is a failure, never a silent skip.
+        missing_in_excel = [c for c in PARITY_COLUMNS if c in ref_hdr and c not in snap["header"]]
         a = collections.Counter(parity_rows(ref_hdr, ref[1:], cols))
         b = collections.Counter(parity_rows(snap["header"], snap["rows"], cols))
         only_py, only_pq = list((a - b).elements()), list((b - a).elements())
-        out[q] = {"columns": cols, "python_rows": sum(a.values()), "power_query_rows": sum(b.values()),
+        out[q] = {"columns": cols, "missing_in_excel": missing_in_excel, "python_rows": sum(a.values()), "power_query_rows": sum(b.values()),
                   "only_python": len(only_py), "only_power_query": len(only_pq),
                   "sample_only_python": [dict(zip(cols, r)) for r in only_py[:3]],
                   "sample_only_power_query": [dict(zip(cols, r)) for r in only_pq[:3]]}
@@ -387,6 +400,7 @@ def verdict(rep, expected, table_budget, total_budget):
             if "error" in r:
                 add(f"parity {q}", False, r["error"])
                 continue
+            add(f"parity {q} has every Python column", not r.get("missing_in_excel"), ", ".join(r.get("missing_in_excel") or []))
             add(f"parity {q} rows match Python ({', '.join(r['columns'])})", r["only_python"] == 0 and r["only_power_query"] == 0,
                 f"only in Python {r['only_python']}, only in Power Query {r['only_power_query']}; e.g. {json.dumps(r['sample_only_python'][:1] + r['sample_only_power_query'][:1])[:300]}")
     for k, v in rep["tests"].get("conditional_formatting", {}).items():
