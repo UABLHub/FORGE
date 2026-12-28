@@ -3498,10 +3498,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A27D'
-BUILD_NAME = 'FORGE Lite V25.1 A27D - RC2: input safety, parity, stable 8-char IDs, fail-closed Manual State, live summary, fail-closed gate; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
+VERSION = 'V25.1 LITE A27E'
+BUILD_NAME = 'FORGE Lite V25.1 A27E - RC2: D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A27D'
+DISPLAY_VERSION = 'V25.1 A27E'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline', 'Needs Classification']  # a26b (D3): Needs Classification is visible
 HIDDEN_SHEETS = ['Executive Summary Source', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -5169,18 +5169,22 @@ def es_check_live_values_com(wb, expected: Dict[str, Any]) -> Dict[str, Any]:
     while int(app.CalculationState) != 0 and time.monotonic() < deadline:  # 0 = xlDone
         time.sleep(0.5)
     ws = wb.Worksheets(ES_SHEET)
-    actual, mismatches = {}, []
+    actual, mismatches, excel_errors, read_errors = {}, [], [], []
     for key, spec in expected.items():
         try:
             v = ws.Range(spec['cell']).Value
         except Exception as exc:
             v = f'READ ERROR {exc}'
-        if isinstance(v, int) and v in _XL_ERROR_CODES:
+            read_errors.append({'metric': key, 'cell': spec['cell'], 'error': str(exc)})
+        if isinstance(v, int) and not isinstance(v, bool) and v in _XL_ERROR_CODES:
             v = _XL_ERROR_CODES[v]
+            excel_errors.append({'metric': key, 'cell': spec['cell'], 'excel': v})
         actual[key] = v
         if not es_values_match(spec['value'], v):
             mismatches.append({'metric': key, 'cell': spec['cell'], 'python': spec['value'], 'excel': v})
-    return {'calculation_state': int(app.CalculationState), 'compared': len(expected), 'mismatches': mismatches, 'actual': actual}
+    return {'calculation_state': int(app.CalculationState), 'compared': len(expected),
+            'mismatches': mismatches, 'actual': actual, 'excel_errors': excel_errors,
+            'read_errors': read_errors}
 
 
 
@@ -7875,6 +7879,51 @@ def _a27b_utf16_guess(data: bytes) -> str:
     return ''
 
 
+def _a27e_csv_line(line: str, opened: bool = False) -> Tuple[bool, List[str]]:
+    """Lex one physical line: return quote state and fields separated by unquoted commas.
+
+    Header scoring normalizes these raw field slices through the existing A26aCell rule;
+    escaped quotes are not unescaped because no recognized header alias contains a quote.
+    """
+    if not opened and '"' not in line:
+        return False, line.split(',')
+    in_quote, skip = opened, -1
+    bounds = [-1]
+    for m in re.finditer(r'[,\"]', line):
+        p = m.start()
+        if p == skip:
+            continue
+        if line[p] == ',':
+            if not in_quote:
+                bounds.append(p)
+        elif in_quote:
+            if p + 1 < len(line) and line[p + 1] == '"':
+                skip = p + 1
+            else:
+                in_quote = False
+        elif p == 0 or line[p - 1] == ',':
+            in_quote = True
+    bounds.append(len(line))
+    return in_quote, [line[a + 1:b] for a, b in zip(bounds, bounds[1:])]
+
+
+def _a27e_header_hits(lines: Iterable[str]) -> List[int]:
+    """Score only physical lines that start a CSV record, not continuations of quoted evidence.
+
+    A quote opens a field at the start of a line/field only; doubled quotes in an open
+    field are escaped. This matches CsvStyle.QuoteAfterDelimiter / QuoteStyle.Csv and
+    Python's csv.reader for well-formed CSV. Commas inside quoted fields do not create
+    header cells. Scan delimiter positions, not every character.
+    """
+    hits: List[int] = []
+    in_quote = False
+    for line in lines:
+        started_in_quote = in_quote
+        in_quote, cells = _a27e_csv_line(line, in_quote)
+        hits.append(0 if started_in_quote else len({_a26a_header_cell(c) for c in cells} & set(A26A_HEADER_PROBE)))
+    return hits
+
+
 def decode_source_bytes(data: bytes) -> Dict[str, Any]:
     """Same rule as qry_RawSource A26aDecode (a27b): encoding, control characters, header line, ImportStatus."""
     n = len(data)
@@ -7899,11 +7948,11 @@ def decode_source_bytes(data: bytes) -> Dict[str, Any]:
     clean = a26a_clean_controls(text)
     controls = clean != text
     lines = _a27b_units_prefix(clean, A26A_HEADER_SCAN_CHARS).split('\n')[:A26A_HEADER_SCAN_LINES]
-    hits = [a26a_header_hits(x) for x in lines]
+    hits = _a27e_header_hits(lines)
     best = max(hits, default=0)
     found = best >= 2
     idx = hits.index(best) if found else 0          # the line with the most header names; the first on a tie
-    id_columns = found and bool({_a26a_header_cell(c) for c in lines[idx].split(',')} & set(A27B_ID_HEADER_CELLS))
+    id_columns = found and bool({_a26a_header_cell(c) for c in _a27e_csv_line(lines[idx])[1]} & set(A27B_ID_HEADER_CELLS))
     offset = sum(len(x) + 1 for x in lines[:idx])
     tokens = [t for t in ('CP1252' if bad else 'UTF16LE' if label == 'UTF-16LE' else 'UTF16BE' if label == 'UTF-16BE' else '',
                           f'HEADERLINE{idx + 1}' if idx > 0 else '', '' if found else 'NOHEADER',
@@ -7925,11 +7974,34 @@ def a27b_export_name(name: Any) -> Any:
     return name + A27B_EXPORT_SUFFIX if (key in A27B_RESERVED_HEADER_KEYS or key.startswith('__')) else name
 
 
+def a27e_export_names(names: List[str]) -> List[str]:
+    """Allocate collision-free reserved-header renames against original and allocated names.
+
+    An export already containing 'SourceFile (export)' retains that column; the reserved
+    'SourceFile' becomes 'SourceFile (export)_1' (or the next available suffix). Keep all
+    original names reserved, even if they will themselves be renamed, to make M's batch
+    Table.RenameColumns safe regardless of rename order.
+    """
+    used = set(names)
+    out = []
+    for name in names:
+        base = a27b_export_name(name)
+        target = base
+        if base != name:
+            n = 0
+            while target in used:
+                n += 1
+                target = f'{base}_{n}'
+            used.add(target)
+        out.append(target)
+    return out
+
+
 def _a26b_dict_reader(f) -> Iterable[Dict[Any, Any]]:
     """csv.DictReader, except that a repeated header keeps every copy (Name, Name_1, ...) like Power Query, and a
     reserved metadata header is renamed "<name> (export)" (a27b, same as qry_RawSource ParseOne)."""
     reader = csv.reader(f)
-    header = next(reader, None)
+    header = next((r for r in reader if r), None)  # ignore empty physical records, not explicit empty fields
     if header is None:
         return
     names: List[str] = []
@@ -7941,7 +8013,7 @@ def _a26b_dict_reader(f) -> Iterable[Dict[Any, Any]]:
             name = f'{h}_{i}'
         seen.add(name)
         names.append(name)
-    names = [a27b_export_name(x) for x in names]
+    names = a27e_export_names(names)
     for row in reader:
         if row == []:
             continue
@@ -8334,6 +8406,37 @@ def _a27b_raw_source(raw: str) -> str:
         '    A27bKey = (c as text) as text => List.Accumulate({0..25}, Text.Combine(List.Select(Text.SplitAny(c, A27bWs), each _ <> ""), " "), '
         '(s, i) => Text.Replace(s, Character.FromNumber(65 + i), Character.FromNumber(97 + i))),\n'
         '    A27bExportName = (c as text) as text => let k = A27bKey(c) in if List.Contains(A27bReserved, k) or Text.StartsWith(k, "__") then c & "' + A27B_EXPORT_SUFFIX + '" else c,\n'
+        '    // a27e: allocate unused rename targets against every original name and preceding allocation.\n'
+        '    A27eExportNames = (cols as list) as list => List.Accumulate(cols, [Used=cols, Out={}], (s, c) =>\n'
+        '        let base = A27bExportName(c), Candidate = (i as number) as text => if i = 0 then base else base & "_" & Text.From(i, "en-US"),\n'
+        '            target = if base = c then c else Candidate(List.First(List.Select({0..List.Count(s[Used])}, each not List.Contains(s[Used], Candidate(_)))))\n'
+        '        in [Used=if base = c then s[Used] else s[Used] & {target}, Out=s[Out] & {target}])[Out],\n'
+        '    // a27e: a quote opens only at a field start; doubled quotes escape; commas inside quotes are not cells.\n'
+        '    A27eCsvLine = (line as text, opened as logical) as record =>\n'
+        '        if not opened and not Text.Contains(line, """") then [InQuote=false, Cells=Text.Split(line, ",")] else\n'
+        '        let pos = Text.PositionOfAny(line, {",", """"}, Occurrence.All), len = Text.Length(line),\n'
+        '            state = List.Accumulate(pos, [InQuote=opened, Skip=-1, Bounds={-1}], (s, p) =>\n'
+        '                if p = s[Skip] then s else if Text.At(line, p) = "," then\n'
+        '                    if s[InQuote] then s else [InQuote=false, Skip=-1, Bounds=s[Bounds] & {p}]\n'
+        '                else if s[InQuote] then\n'
+        '                    if p + 1 < len and Text.At(line, p + 1) = """" then [InQuote=true, Skip=p+1, Bounds=s[Bounds]] else [InQuote=false, Skip=-1, Bounds=s[Bounds]]\n'
+        '                else [InQuote=p = 0 or Text.At(line, p - 1) = ",", Skip=-1, Bounds=s[Bounds]]),\n'
+        '            bounds = List.Buffer(state[Bounds] & {len}),\n'
+        '            cells = List.Transform({1..List.Count(bounds)-1}, each Text.Range(line, bounds{_-1}+1, bounds{_}-bounds{_-1}-1))\n'
+        '        in [InQuote=state[InQuote], Cells=cells],\n'
+        '    // a27e: score physical lines only when the prior line ended outside a quoted CSV field.\n'
+        '    A27eHeaderHits = (lines as list) as list => List.Accumulate(lines, [InQuote=false, Hits={}], (s, line) =>\n'
+        '        let lex = A27eCsvLine(line, s[InQuote]), score = if s[InQuote] then 0 else List.Count(List.Intersect({List.Distinct(List.Transform(lex[Cells], A26aCell)), A26aProbe}))\n'
+        '        in [InQuote=lex[InQuote], Hits=s[Hits] & {score}])[Hits],\n'
+        '    // a27e: skip only empty physical records outside quotes, exactly like Python csv.reader.\n'
+        '    // Fast path: normal files need no reassembly or extra logical-record parser.\n'
+        '    A27eStripBlankRecords = (t as text) as record =>\n'
+        '        let maybe = Text.StartsWith(t, "#(lf)") or Text.StartsWith(t, "#(cr)") or\n'
+        '                List.AnyTrue(List.Transform({"#(lf)#(lf)", "#(lf)#(cr)", "#(cr)#(cr)"}, each Text.Contains(t, _))),\n'
+        '            records = if maybe then Lines.FromText(t, [QuoteStyle=QuoteStyle.Csv, CsvStyle=CsvStyle.QuoteAfterDelimiter, Delimiter=",", IncludeLineSeparators=true]) else {},\n'
+        '            keep = List.Select(records, each not List.Contains({"", "#(lf)", "#(cr)", "#(cr)#(lf)"}, _)),\n'
+        '            removed = maybe and List.Count(keep) < List.Count(records)\n'
+        '        in [Text=if removed then Text.Combine(keep, "") else t, Removed=removed],\n'
         '    A26aDecode = (content as binary) as record =>\n'
         '        let\n'
         '            n = Binary.Length(content),\n'
@@ -8362,11 +8465,11 @@ def _a27b_raw_source(raw: str) -> str:
         '            clean = if hasCtrl then Text.Combine(Text.SplitAny(t, A26aCtrl), " ") else t,\n'
         '            // a27b (R3): the header is the line with the most header names in the first ' + str(A26A_HEADER_SCAN_LINES) + ' lines (first on a tie)\n'
         '            lines = List.FirstN(Text.Split(Text.Start(clean, ' + str(A26A_HEADER_SCAN_CHARS) + '), "#(lf)"), ' + str(A26A_HEADER_SCAN_LINES) + '),\n'
-        '            hits = List.Buffer(List.Transform(lines, A26aHits)),\n'
+        '            hits = List.Buffer(A27eHeaderHits(lines)),\n'
         '            best = if List.IsEmpty(hits) then 0 else List.Max(hits),\n'
         '            found = best >= 2,\n'
         '            idx = if found then List.PositionOf(hits, best) else 0,\n'
-        '            idCols = if found then List.Count(List.Intersect({List.Distinct(List.Transform(Text.Split(lines{idx}, ","), A26aCell)), A27bIdCells})) else 0,\n'
+        '            idCols = if found then List.Count(List.Intersect({List.Distinct(List.Transform(A27eCsvLine(lines{idx}, false)[Cells], A26aCell)), A27bIdCells})) else 0,\n'
         '            offset = if idx = 0 then 0 else List.Sum(List.Transform(List.FirstN(lines, idx), each Text.Length(_) + 1)),\n'
         '            tokens = List.Select({if bad then "CP1252" else if enc = 1200 then "UTF16LE" else if enc = 1201 then "UTF16BE" else "", '
         'if idx > 0 then "HEADERLINE" & Text.From(idx + 1) else "", if found then "" else "NOHEADER", if found and idCols = 0 then "NOIDCOLUMN" else ""}, each _ <> ""),\n'
@@ -8381,16 +8484,19 @@ def _a27b_raw_source(raw: str) -> str:
         '        let\n'
         '            decoded = try A26aDecode(content),\n'
         '            importStatus = if decoded[HasError] then "ERROR" else decoded[Value][Status],\n'
+        '            prepared = if decoded[HasError] then decoded else try A27eStripBlankRecords(decoded[Value][Text]),\n'
         '            // a27b (R4 F5): a file that needs no cleaning and has its header on line 1 is parsed from the binary with the\n'
-        '            // detected encoding; the cleaned text is parsed only when control characters or a preamble require it\n'
-        '            parsed = if decoded[HasError] then decoded else try Table.PromoteHeaders(if decoded[Value][Direct] '
-        'then Csv.Document(decoded[Value][Body], [Delimiter=",", Encoding=decoded[Value][Encoding], QuoteStyle=QuoteStyle.Csv]) '
-        'else Csv.Document(decoded[Value][Text], [Delimiter=",", QuoteStyle=QuoteStyle.Csv]), [PromoteAllScalars=true]),\n'
+        '            // detected encoding; cleaned text is used only when controls, preamble or empty physical records require it.\n'
+        '            parsed = if prepared[HasError] then prepared else try (if prepared[Value][Text] = "" then #table({}, {}) else '
+        'Table.PromoteHeaders(if decoded[Value][Direct] and not prepared[Value][Removed] '
+        'then Csv.Document(decoded[Value][Body], [Delimiter=",", Encoding=decoded[Value][Encoding], QuoteStyle=QuoteStyle.Csv, CsvStyle=CsvStyle.QuoteAfterDelimiter]) '
+        'else Csv.Document(prepared[Value][Text], [Delimiter=",", QuoteStyle=QuoteStyle.Csv, CsvStyle=CsvStyle.QuoteAfterDelimiter]), [PromoteAllScalars=true])),\n'
         '            result = if parsed[HasError] then ErrorRow(name,folderPath,"Csv.Document failed") else\n'
         '                let\n'
         '                    t0 = parsed[Value],\n'
         '                    // a27b (M07): an export column named like a FORGE metadata column keeps its data as "<name> (export)"\n'
-        '                    renames = List.Transform(List.Select(Table.ColumnNames(t0), each A27bExportName(_) <> _), each {_, A27bExportName(_)}),\n'
+        '                    exportNames = A27eExportNames(Table.ColumnNames(t0)),\n'
+        '                    renames = List.Select(List.Zip({Table.ColumnNames(t0), exportNames}), each _{0} <> _{1}),\n'
         '                    t1 = if List.IsEmpty(renames) then t0 else Table.RenameColumns(t0, renames),\n'
         '                    // a27b: a file with no data rows keeps one visible row (ImportStatus ..._NOROWS), never vanishes\n'
         '                    noRows = Table.IsEmpty(t1),\n'
@@ -8852,6 +8958,7 @@ def main():
         com_result = excel_com_embed(xlsx, Path(args.input_dir), Path(args.out_dir), args.run_id, args.open_after_complete, args.visible, args.com_timeout, Path(metrics['baseline_book']) if metrics.get('baseline_book') else None)
     final_path = com_result.get('xlsm') if com_result.get('success') else str(xlsx)
     release_blockers = list(integrity["release_blockers"])
+    release_advisories = []  # a27e D9: Python-vs-PQ comparisons do not block the Dev run.
     release_blockers += list((metrics.get('input_safety') or {}).get('release_blockers', []))  # a26a
     if not com_result.get('success'):
         release_blockers.append("native_build_not_certified")
@@ -8861,8 +8968,15 @@ def main():
         _es_live = com_result.get("executive_summary_live_check") or {}
         if not _es_live.get("compared"):
             release_blockers.append("executive_summary_live_check_missing")
-        elif _es_live.get("mismatches"):
-            release_blockers.append("executive_summary_live_values_differ_from_python")
+        else:
+            if _es_live.get("mismatches"):
+                release_advisories.append("executive_summary_live_values_differ_from_python")
+            if _es_live.get("excel_errors"):
+                release_blockers.append("executive_summary_live_excel_errors")
+            if _es_live.get("read_errors"):
+                release_blockers.append("executive_summary_live_read_errors")
+            if _es_live.get("calculation_state") != 0:
+                release_blockers.append("executive_summary_live_calculation_incomplete")
     release_blockers = sorted(set(release_blockers))
     release_status = "NOT_RELEASABLE" if release_blockers else "RELEASABLE_PENDING_DEV_BOX_GATES"
     if metrics.get('baseline_book') and release_blockers:
@@ -8907,7 +9021,7 @@ def main():
         executed_script_sha256 = hashlib.sha256(executed_script.read_bytes()).hexdigest()
     except Exception:
         executed_script_sha256 = ''
-    result = {'release_status': release_status, 'release_blockers': release_blockers, 'version': VERSION, 'profile': PROFILE_NAME, 'build': BUILD_NAME, 'generated': dt.datetime.now().isoformat(timespec='seconds'), 'artifact_mode': artifact_mode, 'power_query_live': bool(com_result.get('success')), 'operator_refresh_allowed': bool(com_result.get('success')), 'executed_script': str(executed_script), 'executed_script_sha256': executed_script_sha256, 'static_xlsx': str(xlsx), 'final_workbook': final_path, 'metrics': metrics, 'excel_com_full_mode': com_result}
+    result = {'release_status': release_status, 'release_blockers': release_blockers, 'release_advisories': release_advisories, 'version': VERSION, 'profile': PROFILE_NAME, 'build': BUILD_NAME, 'generated': dt.datetime.now().isoformat(timespec='seconds'), 'artifact_mode': artifact_mode, 'power_query_live': bool(com_result.get('success')), 'operator_refresh_allowed': bool(com_result.get('success')), 'executed_script': str(executed_script), 'executed_script_sha256': executed_script_sha256, 'static_xlsx': str(xlsx), 'final_workbook': final_path, 'metrics': metrics, 'excel_com_full_mode': com_result}
     result['provenance'] = a27c_provenance(args, executed_script, xlsx, com_result, metrics)  # a27c
     gate = Path(args.out_dir) / f"FORGE_{VERSION.replace('.', '_').replace(' ', '_')}_{args.run_id}_GATE_RESULT.json"
     gate.write_text(json.dumps(result, indent=2), encoding='utf-8')

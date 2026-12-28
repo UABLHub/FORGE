@@ -1,10 +1,11 @@
-"""a27c (RC2 F3): the Dev gate never PASSes a wrong or incomplete run and never FAILs a correct one.
+"""a27c / a27e: the Dev gate rejects unhealthy or incomplete native runs and reports Python parity differences.
 
 Adopted from R5's review test (review_r5_gate_verdict.py): build the mirror statically (the native build
 copies this same static workbook to *_PYTHON_REFERENCE.xlsx), fake a perfect Excel run from it, and
 feed the gate's real parent-side code: identity (check_identity), parity (evaluate: operator tables,
 Needs Classification, Raw Source against the Python lane's own import, Manual State) and verdict.
-Then inject one defect at a time; each must FAIL, naming the check.
+Then inject one defect at a time; native health failures are hard, Python differences advisory (D9),
+and the report names the check in either case.
 
 The fake native artifacts carry VERSION 'V25.1 LITE A27C', the string the orchestrator sets at
 integration (the static build here still says A25G; only names and the manifest are rewritten).
@@ -43,7 +44,7 @@ def _nativeize(gate_json, static, out):
     shutil.copy2(static, prod)
     shutil.copy2(static, ref)
     m["version"] = VERSION
-    m.update(release_status="RELEASABLE_PENDING_DEV_BOX_GATES", release_blockers=[], artifact_mode="NATIVE_PQ_XLSM")
+    m.update(release_status="RELEASABLE_PENDING_DEV_BOX_GATES", release_blockers=[], release_advisories=[], artifact_mode="NATIVE_PQ_XLSM")
     p = m["provenance"]
     p.update(version=VERSION, candidate_tree_dirty=False, prod_workbook=str(prod), prod_workbook_sha256=gate.file_sha256(prod),
              python_reference=str(ref), python_reference_sha256=gate.file_sha256(ref),
@@ -123,19 +124,21 @@ def perfect_run(b):
         "identity_checks": identity_checks, "identity": identity,
         "environment": {"macros": "disabled (prod-like)", "fast_combine_as_built": False, "fast_combine_under_test": False,
                         "fast_combine_after_reopen": False, "list_object_source_types": {q: 3 for q, _, _ in order},
+                        **{f"query_surfaces_{w}": [[s, t] for _, s, t in order] for w in ("as_built", "after_reopen")},
+                        **{f"extra_query_refresh_{w}": [] for w in ("as_built", "after_reopen")},
                         **{f"connection_only_{w}": {q: {"query_exists": True, "table_count": 0, "independent_refresh": []} for q, _, _ in retired}
                            for w in ("as_built", "after_reopen")}},
         "tests": {"T1_refresh_in_order": copy.deepcopy(steps), "T2_clear_save_reopen_refresh": copy.deepcopy(steps),
                   "T2_counts_after_clear": {q: 0 for q, _, _ in order},
                   "T3_refresh_all": {"seconds": 130.0, "still_refreshing": [], "probe_errors": [], "counts": dict(expected),
-                                     "sentinel_planted": {q: True for q, _, _ in order}, "sentinel_left": [],
+                                     "sentinel_value": gate.SENTINEL + "test-marker", "sentinel_planted": {q: True for q, _, _ in order}, "sentinel_left": [],
                                      "bindings_before": copy.deepcopy(binding), "bindings_after": copy.deepcopy(binding)},
                   "conditional_formatting": {k: {"count": 5, "formulas": ['=$I2="Open"', '=AND($I2<>"",NOT(OR($I2="Open",$I2="Closed")))']}
                                              for k in cf_expected}},
         "cf_expected": cf_expected, "errors": [], "expected_source": src, "python_reference": str(b["ref"]),
         "build_input_safety": manifest["metrics"].get("input_safety"), "exec_summary_expected": summary,
         "exec_summary_by_phase": {p: {"values": {k: (float(v) if isinstance(v, int) else v) for k, v in summary["values"].items()},
-                                      "calculation_mode": gate.XL_CALC_AUTOMATIC, "calculation_state": gate.XL_CALC_DONE, "seconds": 2.0}
+                                      "calculation_mode": gate.XL_CALC_AUTOMATIC, "calculation_state": gate.XL_CALC_DONE, "seconds": 2.0, "read_errors": [], "used_range_error_cells": 0}
                                   for p in gate.PHASES},
         "coverage": gate.coverage_for(manifest["provenance"]["input_manifest_fingerprint"]),
     }
@@ -195,9 +198,11 @@ def test_valid_zero_compliance_run_passes(zero_compliance):
     assert z["rep"]["coverage"] is None  # unknown input set: parity only
     checks, failed = run(z)
     assert failed == [], failed[:8]
-    # a declared fixture that promises compliance rows fails when Python has none
+    # A declared fixture's shortfall remains visible but is advisory when both lanes had zero.
     z["rep"]["coverage"] = {"name": "mirror", "min_rows": {"qry_CompliancePOAM": 1}}
-    assert run(z)[1] == ["declared coverage: qry_CompliancePOAM has at least 1 rows (mirror)"]
+    checks, failed = run(z)
+    assert failed == ["declared coverage: qry_CompliancePOAM has at least 1 rows (mirror)"]
+    assert not gate.hard_failures(checks)
 
 
 # ---------------------------------------------------------------- missing sections and phases fail
@@ -205,7 +210,7 @@ def test_valid_zero_compliance_run_passes(zero_compliance):
     ("identity_checks", "identity checks ran (provenance, workbook, reference, commit, inputs)"),
     ("raw_parity_by_phase", "Raw Source parity ran after T1_refresh_in_order"),
     ("manual_state_expected", "build manifest carries the Manual State expectation"),
-    ("manual_state_by_phase", "Manual State MatchStatus equals Python (T2_clear_save_reopen_refresh)"),
+    ("manual_state_by_phase", "Manual State comparison ran after T2_clear_save_reopen_refresh"),
     ("build_input_safety", "build manifest carries the input-safety section"),
     ("cf_expected", "conditional-formatting expectation derived from the Python reference"),
     ("exec_summary_expected", "build manifest carries the live Executive Summary's Python values"),
@@ -225,6 +230,7 @@ SECTION_DATA = {
     "parity": lambda r: [r.pop(k) for k in ("parity_by_phase", "parity_mode")],
     "raw_source_parity": lambda r: r.pop("raw_parity_by_phase"),
     "input_safety": lambda r: r.pop("build_input_safety"),
+    "native_health": lambda r: r.pop("native_health_by_phase"),
     "manual_state": lambda r: [r.pop(k) for k in ("manual_state_expected", "manual_state_by_phase")],
     "conditional_formatting": lambda r: [r.pop("cf_expected"), r["tests"].pop("conditional_formatting")],
     "executive_summary": lambda r: [r.pop(k) for k in ("exec_summary_expected", "exec_summary_by_phase")],
@@ -245,7 +251,7 @@ def test_missing_section_never_drops_out_of_the_count(ctx, section):
 def test_schema_check_catches_a_section_with_no_checks(ctx, monkeypatch):
     """If a future edit stopped a section from emitting checks, the schema check still fails it."""
     monkeypatch.setattr(gate, "SCHEMA_SECTIONS", gate.SCHEMA_SECTIONS + ("future_section",))
-    assert run(ctx)[1] == ["schema forge-dev-gate/2: section 'future_section' present"]
+    assert run(ctx)[1] == ["schema forge-dev-gate/3: section 'future_section' present"]
 
 
 @pytest.mark.parametrize("phase", gate.PHASES)
@@ -263,7 +269,7 @@ def test_missing_phase_fails(ctx, phase):
     assert f"Executive Summary read after {phase}" in failed
     assert f"row-by-row parity ran after {phase}" in failed
     assert f"Raw Source parity ran after {phase}" in failed
-    assert f"Manual State MatchStatus equals Python ({phase})" in failed
+    assert f"Manual State comparison ran after {phase}" in failed
     assert (f"{phase} completed" if phase != "T3_refresh_all" else "T3 Refresh All completed") in failed
 
 
@@ -279,14 +285,19 @@ def test_missing_loaded_output_fails(ctx):
 
 # ---------------------------------------------------------------- Excel errors and business rules
 @pytest.mark.parametrize("err", [-2146826265, -2146826281, "#REF!", "#DIV/0!"])
-def test_summary_error_fails(ctx, err):
+def test_summary_error_is_hard_only_for_native_error_type(ctx, err):
     key = "compliance.open_plugins"
     failed = mutated(ctx, lambda r: r["exec_summary_by_phase"]["T2_clear_save_reopen_refresh"]["values"].__setitem__(key, err))
-    assert failed == ["Executive Summary live values equal Python (T2_clear_save_reopen_refresh)",
-                      "Executive Summary satisfies the business rules (T2_clear_save_reopen_refresh)"]
+    assert "Executive Summary live values equal Python (T2_clear_save_reopen_refresh)" in failed
+    assert "Executive Summary satisfies the business rules (T2_clear_save_reopen_refresh)" in failed
+    # Native COM errors are hard; textual lookalikes are not actual error cells.
+    rp = copy.deepcopy(ctx["rep"])
+    rp["exec_summary_by_phase"]["T2_clear_save_reopen_refresh"]["values"][key] = err
+    hard = gate.hard_failures(run(ctx, rp)[0])
+    assert bool(hard) == isinstance(err, int)
 
 
-def test_python_expected_error_still_fails(ctx):
+def test_native_error_still_fails_even_if_python_expected_it(ctx):
     """Excel #DIV/0! equal to a Python-'expected' #DIV/0! is still a FAIL (correctness, not parity)."""
     def both(r):
         r["exec_summary_expected"]["values"]["compliance.open_plugins"] = "#DIV/0!"
@@ -321,7 +332,8 @@ def test_match_status_error_fails_even_if_python_expected_it(ctx):
         s["rows"][0][s["header"].index("MatchStatus")] = -2146826265  # COM error int
     rep = copy.deepcopy(ctx["rep"])
     reparse(ctx, rep, "T1_refresh_in_order", ms)
-    assert run(ctx, rep)[1] == ["Manual State MatchStatus equals Python (T1_refresh_in_order)"]
+    assert "Manual State MatchStatus equals Python (T1_refresh_in_order)" in run(ctx, rep)[1]
+    assert "native _manual_state has no Excel error cells (T1_refresh_in_order)" in [c["check"] for c in gate.hard_failures(run(ctx, rep)[0])]
     r = gate.compare_manual_state({"header": ["MatchStatus"], "rows": [["#REF!"]]}, ["#REF!"])
     assert r["match"] is False and r["errors"]
 
@@ -336,11 +348,15 @@ def test_stale_t3_fails(ctx):
     assert failed == ["every loaded connection refreshes with Refresh All and is bound to its query (bindings_before)"]
     failed = mutated(ctx, lambda r: r["tests"]["T3_refresh_all"].pop("sentinel_planted"))
     assert failed == ["T3 sentinel planted in every loaded table before Refresh All"]
-    # where Excel exposes RefreshDate, an unchanged date fails too
+    # where Excel exposes RefreshDate, an unchanged date is advisory when marker proof succeeded
     def same_date(r):
         for w in ("bindings_before", "bindings_after"):
             r["tests"]["T3_refresh_all"][w]["qry_VulnerabilityPOAM"]["refresh_date"] = "2026-12-28 10:00:00"
-    assert mutated(ctx, same_date) == ["T3 qry_VulnerabilityPOAM connection RefreshDate advanced"]
+    rep = copy.deepcopy(ctx["rep"])
+    same_date(rep)
+    c = run(ctx, rep)[0]
+    assert not gate.hard_failures(c)
+    assert [x["check"] for x in gate.advisory_failures(c)] == ["T3 qry_VulnerabilityPOAM connection RefreshDate advanced"]
 
 
 # ---------------------------------------------------------------- parity defects fail
@@ -366,8 +382,12 @@ def test_raw_source_and_needs_classification_rows_are_compared(ctx):
         nc = snap["qry_NeedsClassification"]
         nc["rows"].append(["x"] * len(nc["header"]))
     rep = copy.deepcopy(ctx["rep"])
+    # A true native extra row is advisory if the actual count report agrees with its snapshot.
+    rep["tests"]["T3_refresh_all"]["counts"]["qry_NeedsClassification"] += 1
     reparse(ctx, rep, "T3_refresh_all", nc_row)
-    assert run(ctx, rep)[1] == ["parity qry_NeedsClassification rows match Python (T3_refresh_all)"]
+    checks, failed = run(ctx, rep)
+    assert "parity qry_NeedsClassification rows match Python (T3_refresh_all)" in failed
+    assert not gate.hard_failures(checks)
 
     def poam_error(snap):
         v = snap["qry_VulnerabilityPOAM"]
@@ -375,7 +395,7 @@ def test_raw_source_and_needs_classification_rows_are_compared(ctx):
     rep = copy.deepcopy(ctx["rep"])
     reparse(ctx, rep, "T1_refresh_in_order", poam_error)
     f = run(ctx, rep)[1]
-    assert "parity qry_VulnerabilityPOAM has no Excel error cells (T1_refresh_in_order)" in f
+    assert "native qry_VulnerabilityPOAM has no Excel error cells (T1_refresh_in_order)" in f
 
 
 def test_r5_defect_classes_still_fail(ctx):
@@ -429,8 +449,14 @@ def test_unrelated_or_stale_manifest_and_workbook_are_rejected(mirror, zero_comp
     assert _identity_failures(mirror, manifest=m) == ["build manifest carries provenance (forge-build-provenance/1)"]
     # a build with blockers, or a static preview, is not a Dev candidate
     m = json.loads(mirror["manifest"].read_text(encoding="utf-8"))
+    m["release_blockers"] = ["native_build_not_certified"]
+    m["release_status"] = "NOT_RELEASABLE"
+    assert _identity_failures(mirror, manifest=m) == ["build was releasable pending Dev-box gates (no hard build blockers)"]
+    # Native artifact built successfully but legacy manifest has a Python-only blocker: advisory.
     m["release_blockers"] = ["executive_summary_live_values_differ_from_python"]
-    assert _identity_failures(mirror, manifest=m) == ["build was releasable pending Dev-box gates (no build blockers)"]
+    c, _ = gate.check_identity(mirror["prod"], m, str(mirror["manifest"]), str(mirror["ref"]), repo_state=mirror["repo_state"])
+    assert not gate.hard_failures(c)
+    assert [x["check"] for x in gate.advisory_failures(c)] == ["Python-only build blockers (D9 advisory)"]
     # different commit, dirty trees
     assert _identity_failures(mirror, repo_state={"head": "0" * 40, "dirty": False}) == [
         "build commit recorded and equal to this checkout's HEAD"]

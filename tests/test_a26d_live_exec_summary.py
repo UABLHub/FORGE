@@ -340,7 +340,7 @@ def strict_ok_report(exp_summary):
     counts = {q: exp_summary["values"][f"tracker.{t}.rows"] for t, q in gate.SUMMARY_TABLES.items()}
     rep, exp = gate_fixture.complete_report(counts), counts
     rep["exec_summary_expected"] = exp_summary
-    rep["exec_summary_by_phase"] = {p: {"calculation_mode": -4105, "calculation_state": 0, "seconds": 0.4,
+    rep["exec_summary_by_phase"] = {p: {"calculation_mode": -4105, "calculation_state": 0, "seconds": 0.4, "read_errors": [], "used_range_error_cells": 0,
                                         "values": {k: (float(v) if isinstance(v, int) else v) for k, v in exp_summary["values"].items()}}
                                     for p in gate.PHASES}
     return rep, exp
@@ -350,18 +350,21 @@ def failed_checks(rep, exp):
     return [c["check"] for c in gate.verdict(rep, exp, 180, 900, gate.A24_ORDER, gate.CONNECTION_ONLY, strict_phase=True) if not c["pass"]]
 
 
-def test_gate_passes_when_excel_equals_python_and_fails_on_a_mismatch(edge, tmp_path):
+def test_gate_passes_when_excel_equals_python_and_reports_advisory_mismatch(edge, tmp_path):
     exp_summary = gate_expectations(edge.gate)
     gate_file = tmp_path / "x_GATE_RESULT.json"
     gate_file.write_text(json.dumps(edge.gate), encoding="utf-8")
     assert gate.load_summary_expectations(str(gate_file)) == exp_summary
     rep, exp = strict_ok_report(exp_summary)
     assert failed_checks(rep, exp) == []
-    # one wrong number after T2 fails the gate, and only that phase
+    # one wrong number after T2 is advisory, and only that phase
     rep["exec_summary_by_phase"]["T2_clear_save_reopen_refresh"]["values"]["routing.needs_classification"] = 5.0
     # a27c: the wrong number also breaks the business rules (route exceptions, PQ tracker), same phase only
     assert failed_checks(rep, exp) == ["Executive Summary live values equal Python (T2_clear_save_reopen_refresh)",
                                        "Executive Summary satisfies the business rules (T2_clear_save_reopen_refresh)"]
+    checks = gate.verdict(rep, exp, 180, 900)
+    assert not gate.hard_failures(checks)
+    assert len(gate.advisory_failures(checks)) == 2
     # an Excel error value (e.g. #REF! from a broken reference) never equals a number
     rep, exp = strict_ok_report(exp_summary)
     rep["exec_summary_by_phase"]["T3_refresh_all"]["values"]["workload.source_rows"] = -2146826265
@@ -422,17 +425,32 @@ def test_native_build_check_recalculates_then_compares(edge):
     assert src.index("es_check_live_values_com(wb, es_expected)") < src.index("wb.SaveAs(str(xlsm_path), FileFormat=52)")
 
 
-def test_native_build_with_live_summary_mismatch_is_not_releasable(tmp_path, monkeypatch):
+@pytest.mark.parametrize("live,blocker,advisory", [
+    ({"compared": 98, "mismatches": [{"metric": "x", "python": 1, "excel": 2}],
+      "excel_errors": [], "read_errors": [], "calculation_state": 0},
+     None, "executive_summary_live_values_differ_from_python"),
+    ({"compared": 98, "mismatches": [{"metric": "x", "python": 1, "excel": "#REF!"}],
+      "excel_errors": [{"metric": "x", "cell": "A1", "excel": "#REF!"}], "read_errors": [], "calculation_state": 0},
+     "executive_summary_live_excel_errors", None),
+    ({"compared": 0, "mismatches": [], "excel_errors": [], "read_errors": [], "calculation_state": 0},
+     "executive_summary_live_check_missing", None),
+])
+def test_native_build_summary_parity_is_advisory_but_excel_errors_hard(tmp_path, monkeypatch, live, blocker, advisory):
+    """D9: native Excel is authoritative, but a missing or erroring native result blocks release."""
     g = _load_generator()
     xlsx = tmp_path / "stage.xlsx"
-    baseline = tmp_path / "baseline.xlsx"
-    baseline.write_bytes(b"prior")
-    monkeypatch.setattr(g, "build_static_workbook", lambda args: (xlsx, {"baseline_book": str(baseline)}))
+    monkeypatch.setattr(g, "build_static_workbook", lambda args: (xlsx, {}))
     monkeypatch.setattr(g, "excel_com_embed", lambda *a: {"success": True, "xlsm": str(xlsx), "release_package": {"ok": True},
-                                                          "executive_summary_live_check": {"compared": 98, "mismatches": [{"metric": "x"}]}})
-    monkeypatch.setattr(g, "save_baseline_book", lambda *a: pytest.fail("blocked build must not save"))
+                                                          "executive_summary_live_check": live})
+    monkeypatch.setattr(g, "save_baseline_book", lambda *a: pytest.fail("fixture carries no companion"))
     monkeypatch.setattr(sys, "argv", ["forge", "--input-dir", str(tmp_path), "--out-dir", str(tmp_path), "--run-id", "M"])
     g.main()
     result = json.loads(next(tmp_path.glob("*GATE_RESULT.json")).read_text())
-    assert result["release_blockers"] == ["executive_summary_live_values_differ_from_python"]
-    assert baseline.read_bytes() == b"prior"
+    if blocker:
+        assert blocker in result["release_blockers"]
+        assert result["release_status"] == "NOT_RELEASABLE"
+    else:
+        assert result["release_blockers"] == []
+        assert result["release_status"] == "RELEASABLE_PENDING_DEV_BOX_GATES"
+    if advisory:
+        assert advisory in result["release_advisories"]

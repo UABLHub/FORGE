@@ -151,13 +151,32 @@ def test_encoding_rule_business_cases():
 
 
 # --------------------------------------------------------------------------- ParseOne: reserved headers, NOROWS (M07)
-def m_export_name(c):
-    anchor("qry_RawSource", 'A27bExportName = (c as text) as text => let k = A27bKey(c) in if List.Contains(A27bReserved, k) or Text.StartsWith(k, "__") then c & " (export)" else c',
-           "renames = List.Transform(List.Select(Table.ColumnNames(t0), each A27bExportName(_) <> _), each {_, A27bExportName(_)}),")
+def m_export_names(names):
+    anchor("qry_RawSource", "exportNames = A27eExportNames(Table.ColumnNames(t0)),",
+           "renames = List.Select(List.Zip({Table.ColumnNames(t0), exportNames}), each _{0} <> _{1}),")
     reserved = re.findall(r'"([^"]*)"', re.search(r"A27bReserved = \{([^}]*)\}", Q["qry_RawSource"]).group(1))
-    k = " ".join(p for p in re.split("[" + re.escape(G._A26B_WS) + "]", c) if p)
-    k = "".join(chr(ord(ch) + 32) if "A" <= ch <= "Z" else ch for ch in k)
-    return c + " (export)" if (k in reserved or k.startswith("__")) else c
+    def reserved_name(c):
+        k = " ".join(p for p in re.split("[" + re.escape(G._A26B_WS) + "]", c) if p)
+        k = "".join(chr(ord(ch) + 32) if "A" <= ch <= "Z" else ch for ch in k)
+        return k in reserved or k.startswith("__")
+    used = set(names)
+    out = []
+    for c in names:
+        if reserved_name(c):
+            base = c + " (export)"
+            dest, i = base, 0
+            while dest in used:
+                i += 1
+                dest = f"{base}_{i}"
+            used.add(dest)
+            out.append(dest)
+        else:
+            out.append(c)
+    return out
+
+
+def m_export_name(c):
+    return m_export_names([c])[0]
 
 
 @pytest.mark.parametrize("name", ["SourceFile", "sourcefile", " Source\u00a0File ", "SOURCEPATH", "SourceRow", "ImportStatus",
@@ -180,8 +199,8 @@ def test_norows_status_same_in_both_lanes(status):
 
 def test_parse_one_reads_clean_files_from_the_binary():
     raw = Q["qry_RawSource"]
-    assert ('if decoded[Value][Direct] then Csv.Document(decoded[Value][Body], [Delimiter=",", Encoding=decoded[Value][Encoding], QuoteStyle=QuoteStyle.Csv])'
-            ' else Csv.Document(decoded[Value][Text], [Delimiter=",", QuoteStyle=QuoteStyle.Csv])') in raw
+    assert ('if decoded[Value][Direct] and not prepared[Value][Removed] then Csv.Document(decoded[Value][Body], [Delimiter=",", Encoding=decoded[Value][Encoding], QuoteStyle=QuoteStyle.Csv, CsvStyle=CsvStyle.QuoteAfterDelimiter])'
+            ' else Csv.Document(prepared[Value][Text], [Delimiter=",", QuoteStyle=QuoteStyle.Csv, CsvStyle=CsvStyle.QuoteAfterDelimiter])') in raw
     assert "Direct = idx = 0 and not hasCtrl" in raw and "Encoding = if bad then 1252 else enc" in raw
     # The binary path is taken exactly when the text path would parse the decoded text unchanged.
     assert "clean = if hasCtrl then Text.Combine(Text.SplitAny(t, A26aCtrl), \" \") else t" in raw
