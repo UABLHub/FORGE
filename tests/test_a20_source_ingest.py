@@ -30,7 +30,7 @@ def test_ingest_empty_folder_and_m_contract(tmp_path):
     assert 'Excel.CurrentWorkbook' not in q and 'qry_Parameters' not in q
     assert 'Comparer.Ordinal(SortKey(a),SortKey(b))' in q
     assert 'each _[Len] = len and _[Bin] = bin' in q  # a21: length first, then exact bytes
-    assert 'Binary.ToText(snapshot[Value], BinaryEncoding.Base64)' in q
+    assert 'Binary.ToText(snapshot[Value], BinaryEncoding.Base64)' not in q  # a21: no Base64 copy
     assert 'Table.AddIndexColumn(withStatus, "SourceRow", 2, 1, Int64.Type)' in q
     assert 'then #table({"SourceFile","SourcePath","ImportStatus","SourceRow"}, {})' in q
     assert g.m_escape_path(PureWindowsPath(r'C:\ACAS\TestData')) == r'C:\ACAS\TestData'
