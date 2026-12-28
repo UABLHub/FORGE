@@ -57,3 +57,26 @@ It holds real client data that can't leave the client's prod environment. So:
 - Fallback, if numbers ever appear: Tenable's 0–4 scale (0 Info, 1 Low, 2 Medium, 3 High, 4 Critical),
   Nessus Risk Factor "None" = Info. Any row that used the fallback is flagged so it can be seen.
   This replaces the current 1–5 reading, which is wrong whenever it is used.
+
+## Decisions after the RC1 cross-review (Steven, 2026-12-28 ~16:00 ET)
+Context: `history/reviews/rc1_review/CONSOLIDATED.md` (5 Claude reviewers, ChatGPT with an independent
+verifier, Gemini; unanimous HOLD on RC1 because of lifecycle integrity).
+
+### D5. POAM ID: fixed 8-character code, never trusted alone (supersedes D2's 3-character format)
+- Format `VUL-<Plugin ID>-<8 Crockford base32>`, `COMP-<Control Reference or Plugin ID>-<8>`, `APP-<Plugin ID>-<8>`.
+  Fixed length: it never grows, shrinks or swaps, and has no rank-based suffix.
+- The ID is a display label. Manual State also stores the full stable identity; a Manual State row
+  attaches by ID only if its stored identity equals the target's. An ID match whose identity disagrees,
+  two rows claiming one finding, or one row matching several findings → **"Conflict – not applied"**,
+  visible on the row and counted on the Executive Summary. Never transfer silently.
+- Two current findings with the same stable identity → both visibly flagged; no ID is assigned by rank.
+
+### D6. Drop the "Reopened" status
+- A compliance check that fails again shows as Open (or New). No monthly paste step.
+- Baseline Seed stays only for the Dev companion; prod logic must not depend on it for status.
+
+### D7. Next Dev run: the usual mirror test data only
+- Lifecycle (closures, IDs, Manual State matching) is verified here by tests and fixtures, not natively,
+  until Steven chooses otherwise. Claude keeps an optional lifecycle fixture ready to run with `-InputDir`.
+
+### D8. Dispositions (False Positive / Risk Accepted): deferred to the next round.
