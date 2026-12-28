@@ -41,3 +41,27 @@
 ## Gemini review (history/reviews/gemini_2026-12-26.md)
 Staging-table design rejected: it is the prod failure topology. Register, orphan view and key-drift
 warning accepted for Track B. Column names added to ACAS_COLUMNS.md for verification.
+
+## Verification of ChatGPT PRs #5–#8 (Claude, 2026-12-27 21:05 ET)
+- a17 EvidenceVariantKey identical in both lanes (no truncated Base64 collisions); a18 no
+  Severity/CAT inference; a19 exact result tokens (NONCOMPLIANT is never PASS); a20 source ingest
+  parity (recursion, exact-byte dedup, SourceRow from 2 in both lanes).
+- Replaying a17→a20 on Track A gives ChatGPT's stated cumulative SHA256 0ee42232…; each PR's
+  generator equals its own patch on A16.
+- 43/43 tests pass. Mirror 10923/560/123/97. Same-day sheet diff against A16: only
+  EvidenceVariantKeyList changed, as ChatGPT predicted. 47 queries, clean syntax, no query mixes
+  sources and references.
+- Merged by replay (1381831), PRs closed with a note. Version V25.1 LITE A20.
+- **Follow-up a21 (Claude):** a20's Power Query dedup turned every file into a Base64 string, about
+  1.33x the input held in memory and re-run with each Normalized evaluation. It now compares lengths
+  first and bytes only on equal length, with the same result (V25.1 LITE A21).
+- **Process slip:** df82a73 was pushed with one test still failing, because a pipeline ignored
+  pytest's exit code. 0b9ebaf fixed it a minute later. Rule from here: push only after an explicit
+  "no failures" check.
+
+## Still open after A21
+- Native Excel proof: the Dev-box run in progress (A21 build, gate with Python parity).
+- Baseline identity and seed suppression parity between lanes; manual closure moving to Baseline.
+- Vulnerability Repository in Lite. The 500-character output key cap (a17 keeps the full evidence in
+  EvidenceVariantKey, but the POAMRowKey cap remains).
+- Executive Summary not live in Power Query (release blocker).
