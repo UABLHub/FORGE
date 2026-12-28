@@ -1,6 +1,6 @@
 """Business-rule tests for the FORGE Lite Python lane (static build).
 
-Each test builds a tiny input folder, runs the generator with --static-fallback,
+Each test builds a tiny input folder, runs the generator with --static-only (never starts Excel),
 and reads the operator sheets back. These check the rules the user set; they do
 not prove Power Query behavior, which only a real refresh on the Dev box can.
 
@@ -49,6 +49,21 @@ def write_csv(path, headers, rows):
         w.writerows(rows)
 
 
+def static_workbook(out):
+    """Find the static workbook through the build's own gate result (adopted from ChatGPT's patch)."""
+    import json as _json
+    gates = list(out.glob("*_GATE_RESULT.json"))
+    assert len(gates) == 1, f"expected one gate result: {list(out.iterdir())}"
+    gate = _json.loads(gates[0].read_text(encoding="utf-8"))
+    assert gate["artifact_mode"] == "STATIC_PREVIEW", gate.get("artifact_mode")
+    assert gate["release_status"] == "NOT_RELEASABLE"
+    assert gate["power_query_live"] is False
+    assert not list(out.glob("*_PROD.xlsx")), "a static test build must not produce a prod candidate"
+    xlsx = Path(gate["final_workbook"])
+    assert xlsx.is_file() and xlsx.name.endswith(".xlsx"), xlsx
+    return xlsx
+
+
 def run_build(tmp_path, comp_rows=(), vuln_rows=()):
     inp = tmp_path / "in"
     out = tmp_path / "out"
@@ -61,7 +76,7 @@ def run_build(tmp_path, comp_rows=(), vuln_rows=()):
                         "--run-id", "T01", "--environment", "TEST", "--static-only"],
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-    xlsx = next(out.glob("*STATIC-FALLBACK.xlsx"))
+    xlsx = static_workbook(out)
     wb = openpyxl.load_workbook(xlsx, read_only=True, data_only=True)
     sheets = {}
     for name in ("Vulnerability POAM", "Compliance POAM", "Compliance Baseline"):
@@ -69,6 +84,7 @@ def run_build(tmp_path, comp_rows=(), vuln_rows=()):
         hdr = list(rows[0])
         sheets[name] = [dict(zip(hdr, r)) for r in rows[1:] if any(v not in (None, "") for v in r)]
         sheets[name + " headers"] = hdr
+    wb.close()
     return sheets
 
 
@@ -172,12 +188,13 @@ def run_sc_build(tmp_path, rows):
                         "--run-id", "T01", "--environment", "TEST", "--static-only"],
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-    wb = openpyxl.load_workbook(next(out.glob("*STATIC-FALLBACK.xlsx")), read_only=True, data_only=True)
+    wb = openpyxl.load_workbook(static_workbook(out), read_only=True, data_only=True)
     res = {}
     for name in ("Vulnerability POAM", "Compliance POAM", "Compliance Baseline", "Needs Classification"):
         rows_ = list(wb[name].iter_rows(values_only=True))
         hdr = list(rows_[0]) if rows_ else []
         res[name] = [dict(zip(hdr, x)) for x in rows_[1:] if any(v not in (None, "") for v in x)]
+    wb.close()
     return res
 
 
@@ -367,11 +384,12 @@ def test_manual_state_upgrade_in_static_prebake(tmp_path):
                         "--baseline-book", str(baseline), "--run-id", "UPGRADE", "--environment", "TEST",
                         "--static-only"], capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-    wb = openpyxl.load_workbook(next(out.glob("*STATIC-FALLBACK.xlsx")), read_only=True, data_only=True)
+    wb = openpyxl.load_workbook(static_workbook(out), read_only=True, data_only=True)
     def first(sheet):
         rows = list(wb[sheet].values)
         return dict(zip(rows[0], rows[1]))
     poam, manual = first("Compliance POAM"), first("Manual State")
+    wb.close()
     assert poam["AssignedTo"] == "Analyst" and poam["Status"] == "In Progress"
     assert poam["Admin Comments/Evidence"] == "Operator note"
     assert manual["POAMRowKey"] == manual["ManualStateKey"] == poam["POAMRowKey"]
