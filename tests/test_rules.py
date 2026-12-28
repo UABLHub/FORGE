@@ -307,7 +307,13 @@ def test_release_gap_contract_is_explicit_and_fail_closed():
     del resolved["compliance_baseline_carryforward"]
     assert g.release_blockers_for_checks(resolved) == [
         "compliance_baseline_carryforward", "executive_summary_live_pq"]
-    assert g._clean_build_integrity_gate()["release_status"] == "NOT_RELEASABLE"
+    # a26d: the live formula summary clears both summary gaps honestly; the build is then
+    # releasable only pending the Dev-box gates (native build + workflow gate still required).
+    checks = g._clean_build_integrity_gate()
+    assert checks["executive_summary_live_pq"] == "live_worksheet_formulas_over_loaded_tables"
+    assert checks["executive_summary_route_exceptions_kpi"] == "live_formula_needs_classification_plus_unclassified"
+    assert checks["release_blockers"] == []
+    assert checks["release_status"] == "RELEASABLE_PENDING_DEV_BOX_GATES"
 
 
 def test_blocked_native_build_cannot_certify_or_overwrite_baseline(tmp_path, monkeypatch):
@@ -326,7 +332,8 @@ def test_blocked_native_build_cannot_certify_or_overwrite_baseline(tmp_path, mon
     g.main()
     result = json.loads(next(tmp_path.glob("*GATE_RESULT.json")).read_text())
     assert result["release_status"] == "NOT_RELEASABLE"
-    assert result["release_blockers"] == ["executive_summary_live_pq", "executive_summary_route_exceptions_kpi"]
+    # a26d: a native build that never compared its live summary with Python is not releasable.
+    assert result["release_blockers"] == ["executive_summary_live_check_missing"]
     assert result["metrics"]["state_commit"] == "SKIPPED_RELEASE_BLOCKERS"
     assert baseline.read_bytes() == b"prior state sentinel"
 

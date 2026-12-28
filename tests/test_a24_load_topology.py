@@ -81,6 +81,11 @@ def strict_report():
     rep['tests']['T2_counts_after_clear'] = {q: 0 for q in exp}
     rep['tests'][gate.PHASES[2]]['counts'] = exp.copy()
     rep['parity_by_phase'] = {phase: copy.deepcopy(rep['parity']) for phase in gate.PHASES}
+    # a26d: a strict run also proves the live Executive Summary equals Python after every phase.
+    rep['exec_summary_expected'] = {'values': {'workload.source_rows': 100, 'tracker.overall': 'PASS'},
+                                    'cells': {'workload.source_rows': 'A12', 'tracker.overall': 'H45'}}
+    rep['exec_summary_by_phase'] = {phase: {'calculation_mode': -4105, 'calculation_state': 0, 'seconds': 0.2,
+                                            'values': {'workload.source_rows': 100.0, 'tracker.overall': 'PASS'}} for phase in gate.PHASES}
     return rep, exp
 
 

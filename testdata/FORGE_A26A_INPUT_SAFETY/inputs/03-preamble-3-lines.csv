@@ -1,0 +1,6 @@
+Vulnerability Detail List
+Generated: Dec 27, 2026 22:00 EST
+Repository: Synthetic
+Plugin ID,Plugin Name,Family,Severity,IP Address,DNS Name,Plugin Text,First Discovered,Last Observed,Synopsis,Solution,CVE
+260003,Synthetic plugin 260003,General,High,192.0.2.31,edge-c1.example.test,preamble case output,2026-11-01,2026-12-01,Synthetic synopsis 260003,Apply synthetic update,CVE-2026-260003
+260003,Synthetic plugin 260003,General,High,192.0.2.32,edge-c2.example.test,preamble case output,2026-11-01,2026-12-01,Synthetic synopsis 260003,Apply synthetic update,CVE-2026-260003

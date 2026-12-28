@@ -21,6 +21,9 @@ Tests, in the order an operator works:
   T2  clear every query table (select the data, press Delete), save, close, reopen, refresh in order
   T3  Refresh All (a heartbeat keeps the watchdog informed while it runs); nothing may still be refreshing
   P   compare every stable operator-table column with *_PYTHON_REFERENCE.xlsx after T1, T2 and T3
+  S   after T1, T2 and T3: set calculation to Automatic, CalculateFull, wait until CalculationState is
+      xlDone, then read every live Executive Summary cell and compare it with the Python lane's number
+      (metrics.executive_summary in *_GATE_RESULT.json). One mismatch fails the gate.
 
 Pass rules:
   - every table refreshes without error, inside --table-budget seconds
@@ -63,6 +66,42 @@ PARITY_SHEETS = {"qry_VulnerabilityPOAM": "Vulnerability POAM", "qry_ComplianceP
                  "qry_ApplicationPOAM": "Application POAM", "qry_ComplianceBaseline": "Compliance Baseline"}
 # Multi-value cells: compare sorted members, retaining multiplicity.
 LIST_COLUMNS = {"Host (IP)", "EvidenceVariantKeyList"}
+# a26d: live Executive Summary (worksheet formulas) checked after every refresh phase.
+SUMMARY_SHEET = "Executive Summary"
+XL_CALC_AUTOMATIC, XL_CALC_DONE = -4105, 0
+XL_ERROR_CODES = {-2146826281: "#DIV/0!", -2146826246: "#N/A", -2146826259: "#NAME?", -2146826288: "#NULL!",
+                  -2146826252: "#NUM!", -2146826265: "#REF!", -2146826273: "#VALUE!"}
+
+
+def summary_value_matches(expected, actual):
+    """Python number vs Excel value: numbers within 1e-6, text exact, Excel errors never match a number."""
+    if isinstance(actual, int) and actual in XL_ERROR_CODES:
+        actual = XL_ERROR_CODES[actual]
+    if isinstance(expected, (int, float)) and not isinstance(expected, bool):
+        return isinstance(actual, (int, float)) and not isinstance(actual, bool) and abs(float(actual) - float(expected)) <= 1e-6
+    return ("" if actual is None else str(actual).strip()) == ("" if expected is None else str(expected).strip())
+
+
+def summary_mismatches(expected, cells, actual):
+    """expected {metric: python value}, cells {metric: address}, actual {metric: Excel value}."""
+    out = []
+    for key, value in expected.items():
+        got = actual.get(key, "MISSING")
+        if isinstance(got, int) and got in XL_ERROR_CODES:
+            got = XL_ERROR_CODES[got]
+        if not summary_value_matches(value, got):
+            out.append({"metric": key, "cell": cells.get(key), "python": value, "excel": got})
+    return out
+
+
+def load_summary_expectations(expected_src):
+    if not expected_src:
+        return None
+    m = json.loads(Path(expected_src).read_text(encoding="utf-8")).get("metrics", {})
+    values, cells = m.get("executive_summary"), m.get("executive_summary_cells")
+    if not isinstance(values, dict) or not isinstance(cells, dict) or not values or set(values) != set(cells):
+        return None
+    return {"values": values, "cells": cells}
 
 
 def norm_cell(v):
@@ -165,6 +204,20 @@ EXPECTED_FROM_METRICS = {
     "qry_ApplicationPOAM": "application_poam",
     "qry_ComplianceBaseline": "compliance_baseline_seed_merge_estimate",
 }
+
+
+def compare_manual_state(snap, expected_statuses):
+    """a26c: MatchStatus values (non-blank, in row order) must equal the Python build's expectation."""
+    if not isinstance(snap, dict):
+        return {"error": f"Manual State snapshot missing: {snap}"}
+    hdr = snap.get("header", [])
+    if "MatchStatus" not in hdr:
+        return {"error": "tblManualState has no MatchStatus column"}
+    i = hdr.index("MatchStatus")
+    actual = [str(r[i]) for r in snap.get("rows", []) if r[i] not in (None, "")]
+    bad = [str(r[i]) for r in snap.get("rows", []) if isinstance(r[i], str) and r[i].startswith("#")]
+    return {"match": actual == list(expected_statuses) and not bad, "excel": actual[:20], "python": list(expected_statuses)[:20],
+            "excel_count": len(actual), "python_count": len(expected_statuses), "errors": bad[:5]}
 
 
 def find_reference(src: Path, explicit: str):
@@ -336,9 +389,51 @@ def child(cfg_path):
                 snap[q] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
             except Exception as exc:
                 snap[q] = f"ERROR {exc}"
+        # a26c: the Manual State MatchStatus formula column (Excel-only view; Power Query never reads it).
+        try:
+            lo = table(wb, "Manual State", "tblManualState")
+            hdr = [str(h or "") for h in lo.HeaderRowRange.Value[0]]
+            body = lo.DataBodyRange
+            vals = [] if body is None else body.Value
+            if vals and not isinstance(vals[0], tuple):
+                vals = (vals,)
+            snap["_manual_state"] = {"header": hdr, "rows": [list(r) for r in (vals or [])]}
+        except Exception as exc:
+            snap["_manual_state"] = f"ERROR {exc}"
         report["excel_snapshots"][label] = snap
         save_report()
 
+
+    def read_summary(wb, label):
+        """Force a full recalculation, then read the live Executive Summary cells."""
+        exp = cfg.get("summary") or {}
+        if not exp:
+            return
+        mark("SUMMARY_RECALC", test=label)
+        out = {"values": {}}
+        t0 = time.monotonic()
+        try:
+            try:
+                excel.Calculation = XL_CALC_AUTOMATIC  # an operator's Manual mode must not hide stale numbers
+            except Exception as exc:
+                out["set_calculation_error"] = str(exc)[:200]
+            excel.CalculateFull()
+            while int(excel.CalculationState) != XL_CALC_DONE and time.monotonic() - t0 < 300:
+                time.sleep(0.5)
+            out["calculation_mode"] = int(excel.Calculation)
+            out["calculation_state"] = int(excel.CalculationState)
+            out["seconds"] = round(time.monotonic() - t0, 1)
+            ws = wb.Worksheets(SUMMARY_SHEET)
+            for key, addr in exp["cells"].items():
+                try:
+                    v = ws.Range(addr).Value
+                except Exception as exc:
+                    v = f"READ ERROR {exc}"
+                out["values"][key] = v if isinstance(v, (int, float, str, type(None))) else str(v)
+        except Exception as exc:
+            out["error"] = str(exc)[:300]
+        report.setdefault("exec_summary_by_phase", {})[label] = out
+        save_report()
 
     def check_connection_only(wb, when):
         state = {}
@@ -395,6 +490,7 @@ def child(cfg_path):
         refresh_in_order(wb, PHASES[0])
         mark("SNAPSHOT", test="T1")
         take_snapshot(wb, PHASES[0])
+        read_summary(wb, PHASES[0])
 
         mark("CLEAR")
         for q, sheet, tbl in order:
@@ -415,6 +511,7 @@ def child(cfg_path):
 
         mark("SNAPSHOT", test="T2")
         take_snapshot(wb, PHASES[1])
+        read_summary(wb, PHASES[1])
 
         # Refresh All runs synchronously (BackgroundQuery is off), so this call blocks until every
         # table is done. A side thread keeps the progress file moving so the watchdog does not
@@ -458,6 +555,7 @@ def child(cfg_path):
         save_report()
         mark("SNAPSHOT", test="T3")
         take_snapshot(wb, PHASES[2])
+        read_summary(wb, PHASES[2])
         mark("DONE")
     except Exception as exc:
         report["errors"].append(str(exc))
@@ -497,6 +595,16 @@ def verdict(rep, expected, table_budget, total_budget, order=ORDER, retired=(), 
                     state = actual.get(q, {})
                     add(f"{q} connection-only {when}", state.get("query_exists") is True and state.get("table_count") == 0 and state.get("independent_refresh") == [], json.dumps(state))
     add("expected counts come from the Python build", bool(expected), rep.get("expected_source") or "no *_GATE_RESULT.json found; pass --expected")
+    # a26a: the Python build reads the same files with the same per-file rule as qry_RawSource.
+    # A file it could not import, or an input folder with no rows, makes every count comparison
+    # meaningless, so fail on it here instead of passing on silently missing data.
+    safety = rep.get("build_input_safety")
+    if isinstance(safety, dict):
+        errors = safety.get("import_errors") or []
+        add("Python build imported every source file", not errors,
+            "; ".join(f"{e.get('SourceFile')}: {e.get('ImportError')}" for e in errors)[:300])
+        add("Python build read at least one source row", not safety.get("zero_source_rows"),
+            f"input files: {safety.get('input_files')}")
     add("macros disabled as in prod", env.get("macros", "").startswith("disabled"), env.get("macros", "unknown"))
     add("privacy levels enforced (FastCombine off)", env.get("fast_combine_under_test") is False, str(env.get("fast_combine_under_test")))
     expected = expected or {}
@@ -557,11 +665,28 @@ def verdict(rep, expected, table_budget, total_budget, order=ORDER, retired=(), 
             check_parity(rep.get("parity_by_phase", {}).get(label), label)
     else:
         check_parity(rep.get("parity"), rep.get("excel_snapshot_after", "?"))
+    for label, r in (rep.get("manual_state_by_phase") or {}).items():
+        add(f"Manual State MatchStatus equals Python ({label})", r.get("match") is True, json.dumps(r)[:300])
     for k, v in rep["tests"].get("conditional_formatting", {}).items():
         add(f"conditional formatting on {k}", isinstance(v, dict) and v.get("count", 0) > 0, json.dumps(v)[:200])
         # a25d: the amber 'unexpected value' fallback rule must exist too; it silently failed A16-A25C.
         add(f"amber unexpected-value rule on {k}",
             isinstance(v, dict) and any("NOT(OR(" in str(f).upper() for f in v.get("formulas", [])), json.dumps(v)[:200])
+    summary = rep.get("exec_summary_expected")
+    if strict_phase or summary:
+        add("build manifest carries the live Executive Summary's Python values", bool(summary),
+            "metrics.executive_summary missing from *_GATE_RESULT.json (static summary build?)")
+    if summary:
+        for label in PHASES:
+            got = (rep.get("exec_summary_by_phase") or {}).get(label)
+            if not got:
+                add(f"Executive Summary read after {label}", False, "not read")
+                continue
+            add(f"Executive Summary recalculated after {label}", "error" not in got and got.get("calculation_state") == XL_CALC_DONE
+                and got.get("calculation_mode") == XL_CALC_AUTOMATIC, json.dumps({k: got.get(k) for k in ("calculation_mode", "calculation_state", "seconds", "error")}))
+            bad = summary_mismatches(summary["values"], summary["cells"], got.get("values", {}))
+            add(f"Executive Summary live values equal Python ({label})", not bad,
+                f"{len(bad)} of {len(summary['values'])} differ; e.g. {json.dumps(bad[:3], default=str)[:400]}")
     for e in rep.get("errors", []):
         add("no script error", False, e[:200])
     return checks
@@ -595,7 +720,8 @@ def main():
     shutil.copy2(src, copy)
     if expected is not None:
         expected = {q: n for q, n in expected.items() if q in {item[0] for item in order}}
-    cfg = {"order": order, "connection_only": retired, "copy": str(copy), "progress": str(copy) + ".progress.json", "result": str(copy) + ".workflow_raw.json",
+    summary_expected = load_summary_expectations(expected_src)
+    cfg = {"summary": summary_expected, "order": order, "connection_only": retired, "copy": str(copy), "progress": str(copy) + ".progress.json", "result": str(copy) + ".workflow_raw.json",
            "pidfile": str(copy) + ".excel_pid", "table_budget": a.table_budget, "total_budget": a.total_budget,
            "macros_on": a.macros_on, "fast_combine": a.fast_combine}
     cfg_path = str(copy) + ".cfg.json"
@@ -635,6 +761,8 @@ def main():
         time.sleep(1)
     rep = json.loads(Path(cfg["result"]).read_text(encoding="utf-8")) if Path(cfg["result"]).exists() else {"tests": {}, "errors": [], "environment": {}}
     rep["expected_source"] = expected_src
+    rep["build_input_safety"] = (expected_gate.get("metrics") or {}).get("input_safety")
+    rep["exec_summary_expected"] = summary_expected
     rep["expected_counts"] = expected
     ref = find_reference(src, a.python_reference)
     rep["python_reference"] = ref
@@ -646,6 +774,10 @@ def main():
                 rep["parity_by_phase"][label] = compare_parity(snapshot, ref, exact=exact_text)
             except Exception as exc:
                 rep["parity_by_phase"][label] = {"all": {"error": f"parity compare failed: {exc}"}}
+    manual_expected = ((expected_gate.get("metrics") or {}).get("manual_state_match") or {}).get("statuses")
+    if manual_expected is not None:
+        rep["manual_state_by_phase"] = {label: compare_manual_state(snapshot.get("_manual_state"), manual_expected)
+                                        for label, snapshot in rep.get("excel_snapshots", {}).items()}
     rep.pop("excel_snapshots", None)
     # Compatibility summary; phase-specific results remain authoritative.
     for label in reversed(PHASES):
@@ -685,6 +817,23 @@ def main():
     for label in PHASES:
         for q, r in rep["parity_by_phase"].get(label, {}).items():
             lines.append(f"| {label}: {q} | {r.get('python_rows')} | {r.get('power_query_rows')} | {r.get('only_python')} | {r.get('only_power_query')} |")
+    lines.append("")
+    safety = rep.get("build_input_safety") or {}
+    if safety:
+        lines += ["## Input safety (Python build, same files)", "",
+                  f"- import errors: {len(safety.get('import_errors') or [])}; source rows zero: {safety.get('zero_source_rows')}",
+                  f"- re-decoded: {json.dumps(safety.get('redecoded_files'))}",
+                  f"- preamble skipped: {json.dumps(safety.get('preamble_skipped_files'))}; header not recognized: {json.dumps(safety.get('header_not_recognized_files'))}",
+                  f"- rows repeated across files: {safety.get('overlapping_rows')}; stale files: {json.dumps(safety.get('stale_files'))}",
+                  f"- cells repaired by the writer: controls {safety.get('cells_control_characters_replaced')}, capped {safety.get('cells_capped_at_excel_limit')}, '=' text {safety.get('cells_formula_text_written_as_text')}", ""]
+    lines += ["## Executive Summary (live formulas vs Python)", ""]
+    for label in PHASES:
+        got = (rep.get("exec_summary_by_phase") or {}).get(label) or {}
+        bad = summary_mismatches(summary_expected["values"], summary_expected["cells"], got.get("values", {})) if summary_expected else None
+        lines.append(f"- {label}: " + ("no Python reference" if bad is None else f"{len(summary_expected['values']) - len(bad)} of {len(summary_expected['values'])} equal, "
+                                         f"recalc {got.get('seconds')}s, mode {got.get('calculation_mode')}, state {got.get('calculation_state')}"))
+        for b in (bad or [])[:10]:
+            lines.append(f"  - {b['metric']} ({b['cell']}): Python {b['python']}, Excel {b['excel']}")
     lines.append("")
     lines += ["## Failed checks", ""] + [f"- {c['check']}: {c['detail']}" for c in failed] + [""]
     lines += [f"- note: {n}" for n in rep.get("notes", [])]

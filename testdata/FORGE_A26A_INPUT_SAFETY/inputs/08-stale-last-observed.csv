@@ -1,0 +1,2 @@
+﻿Plugin ID,Plugin Name,Family,Severity,IP Address,DNS Name,Plugin Text,First Discovered,Last Observed,Synopsis,Solution,CVE
+260010,Synthetic plugin 260010,General,High,198.51.100.10,edge-f1.example.test,stale output,2026-11-01,2024-12-01,Synthetic synopsis 260010,Apply synthetic update,CVE-2026-260010
