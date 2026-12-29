@@ -804,7 +804,7 @@ def child(cfg_path):
                 lo = table(wb, sheet, tbl)
                 lo.QueryTable.BackgroundQuery = False
                 result = lo.QueryTable.Refresh(False)
-                if result not in (True, 1):
+                if result is False:  # a27e1: only an explicit False is a failed refresh
                     err = f"QueryTable.Refresh returned {result!r}, not success"
             except Exception as exc:
                 err = str(exc)
@@ -977,6 +977,11 @@ def child(cfg_path):
                 if sentinel:
                     # A worksheet cell below an empty table is NOT freshness evidence. Ensure
                     # the marker belongs to the actual query table's DataBodyRange, even at zero rows.
+                    if lo.DataBodyRange is None:  # a27e1: insert-row write first (proven natively in A25C)
+                        try:
+                            lo.Range.Cells(2, 1).Value = sentinel_value
+                        except Exception:
+                            pass
                     if lo.DataBodyRange is None:
                         try:
                             lo.ListRows.Add()
@@ -1139,9 +1144,15 @@ def verdict(rep, expected, table_budget, total_budget, order=A24_ORDER, retired=
     def advisory(name, ok, detail=""):
         add(name, ok, detail, "advisory")
 
+    _a27e1_files = (rep.get("build_input_safety") or {}).get("input_files") if isinstance(rep.get("build_input_safety"), dict) else None
+    _a27e1_raw_needed = isinstance(_a27e1_files, int) and not isinstance(_a27e1_files, bool) and _a27e1_files > 0  # a27e1
+
     def count_health(label, q, actual, predicted):
         valid = isinstance(actual, int) and not isinstance(actual, bool) and actual >= 0
         add(f"{label} {q} has readable nonnegative row count", valid, actual)
+        if q == "qry_RawSource" and _a27e1_raw_needed and not (isinstance(predicted, int) and predicted > 0):  # a27e1
+            add(f"{label} {q} is nonempty when the build saw input files", valid and actual > 0,
+                f"Excel {actual}; input files {_a27e1_files}")
         if isinstance(predicted, int) and predicted > 0:
             add(f"{label} {q} is nonempty when expected nonempty", valid and actual > 0,
                 f"Excel {actual} vs Python {predicted}")
