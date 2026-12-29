@@ -51,6 +51,7 @@ import re
 import subprocess
 import sys
 import time
+import threading
 import uuid
 import zipfile
 from pathlib import Path
@@ -709,17 +710,24 @@ def promote_companion(manifest):
 
 def atomic_json(path, obj):
     path = Path(path)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(obj, default=str), encoding="utf-8")
-    for attempt in range(10):
+    temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    payload = json.dumps(obj, default=str)
+    try:
+        for attempt in range(10):
+            try:
+                temp.write_text(payload, encoding="utf-8")
+                temp.replace(path)
+                return
+            except OSError as exc:
+                # Windows/AV can briefly lock either the temporary file or the destination.
+                if not (isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33)) or attempt == 9:
+                    raise
+                time.sleep(0.05)
+    finally:
         try:
-            temp.replace(path)
-            return
-        except PermissionError:
-            # Windows may briefly lock the progress file while the parent reads it.
-            if attempt == 9:
-                raise
-            time.sleep(0.05)
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def timeout_reason(now, last_activity, refresh_started, inactivity, total_budget):
@@ -728,6 +736,239 @@ def timeout_reason(now, last_activity, refresh_started, inactivity, total_budget
     if now - last_activity > inactivity:
         return f"STALLED (no progress for {inactivity}s)"
     return ""
+
+
+def refresh_heartbeat(path, stop, started, interval=15, clock=time.monotonic, writer=atomic_json):
+    """Pure Python, separate from the STA's progress/report streams. A failed write is not fatal.
+
+    The heartbeat proves the child process is alive, NOT that Excel made progress. The parent
+    enforces an independent hard elapsed budget even while heartbeats arrive.
+    """
+    while not stop.is_set():
+        try:
+            writer(path, {"stage": "REFRESH_ALL_HEARTBEAT", "refresh_active": True,
+                          "seconds": max(0.0, clock() - started), "t": time.time()})
+        except Exception as exc:
+            try:
+                print(f"FORGE T3 heartbeat write failed (will retry): {type(exc).__name__}: {exc}", flush=True)
+            except Exception:
+                pass
+        if stop.wait(interval):
+            break
+
+
+def watchdog_refresh_message(now, started, finished, msg):
+    """Latch the hard timer across all T3 stages; only explicit completion stops it.
+
+    This is independent of the inactivity clock, and a stale heartbeat cannot restart it.
+    """
+    if finished:
+        return started, finished
+    if msg.get("refresh_active") is True:
+        candidate = now - max(0, float(msg.get("seconds") or 0))
+        started = candidate if started is None else min(started, candidate)
+    elif msg.get("refresh_active") is False and msg.get("stage") in (
+            "REFRESH_ALL_COMPLETED", "REFRESH_ALL_FAILED", "REFRESH_ALL_HEARTBEAT_STOPPED"):
+        started, finished = None, True
+    return started, finished
+
+
+def configure_background_queries(wb, order, table, checkpoint, enable=True, results=None):
+    """Read back each *loaded* QueryTable and associated OLEDBConnection. Only the explicit
+    diagnostic mode changes BackgroundQuery; unsupported setters/getters remain diagnostic.
+    """
+    out = results if results is not None else {}
+    for q, sheet, tbl in order:
+        st = out[q] = {"query_table": {"errors": []}, "oledb": {"errors": []}}
+        qt = None
+        checkpoint("T3_BACKGROUND_QUERYTABLE", query=q)
+        try:
+            qt = table(wb, sheet, tbl).QueryTable
+        except Exception as exc:
+            st["query_table"]["errors"].append(str(exc)[:300])
+        for key in ("query_table", "oledb"):
+            spec = st[key]
+            obj = qt
+            if key == "oledb":
+                checkpoint("T3_BACKGROUND_OLEDB", query=q)
+                try:
+                    obj = qt.WorkbookConnection.OLEDBConnection
+                except Exception as exc:
+                    spec["errors"].append(str(exc)[:300])
+                    obj = None
+            if obj is None:
+                checkpoint("T3_BACKGROUND_READBACK", query=q, target=key)
+                continue
+            checkpoint("T3_BACKGROUND_READ_BEFORE", query=q, target=key)
+            try:
+                spec["before"] = bool(obj.BackgroundQuery)
+            except Exception as exc:
+                spec["errors"].append("read before: " + str(exc)[:200])
+            if enable:
+                checkpoint("T3_BACKGROUND_SET", query=q, target=key)
+                try:
+                    obj.BackgroundQuery = True
+                except Exception as exc:
+                    spec["errors"].append("set: " + str(exc)[:200])
+            checkpoint("T3_BACKGROUND_READ_AFTER", query=q, target=key)
+            try:
+                spec["after"] = bool(obj.BackgroundQuery)
+            except Exception as exc:
+                spec["errors"].append("read after: " + str(exc)[:200])
+            checkpoint("T3_BACKGROUND_READBACK", query=q, target=key)
+    return out
+
+
+def run_refresh_all(wb, excel, order, table, t3, checkpoint, total_budget, heartbeat_path=None,
+                    inspect=None, clock=time.monotonic, sleep=time.sleep, background=False):
+    """Run one actual RefreshAll on the main COM STA. The separate pure-Python heartbeat and
+    hard timer cover the call, probes, optional async drain, and final inspection/report save.
+    Default: preserve the production synchronous settings. Background mode is diagnostic-only.
+    """
+    started = clock()
+    deadline = started + total_budget
+    t3.update({"refresh_mode": "diagnostic_background" if background else "as_built_sync",
+               "refresh_started_monotonic": started, "refresh_active": True,
+               "refreshall_returned": False, "async_drain_required": bool(background),
+               "async_drain_completed": False, "drain_calls": 0, "completion_verified": False,
+               "complete": False, "refresh_attempt_finished": False, "timed_out": False,
+               "probe_errors": [], "poll_count": 0})
+    stop = threading.Event()
+    hb = None
+    stage = "REFRESH_ALL_BEGIN"
+
+    def point(name, **kw):
+        nonlocal stage
+        stage = name
+        t3["seconds"] = round(max(0.0, clock() - started), 1)
+        checkpoint(name, seconds=t3["seconds"], refresh_active=True, **kw)
+
+    def budget():
+        if clock() >= deadline:
+            t3["timed_out"] = True
+            raise TimeoutError(f"Refresh All hard budget exceeded ({total_budget}s)")
+
+    def probe(reason):
+        budget()
+        t3["poll_count"] += 1
+        current = {"reason": reason, "queries": {}, "calculation_state": None}
+        t3["current_probe"] = current
+        busy = []
+        for q, sheet, tbl in order:
+            budget()
+            st = current["queries"][q] = {}
+            point("REFRESH_ALL_POLL_QUERY", query=q, reason=reason)
+            try:
+                qt = table(wb, sheet, tbl).QueryTable
+                st["query_refreshing"] = bool(qt.Refreshing)
+            except Exception as exc:
+                st["error"] = str(exc)[:300]
+                t3["probe_errors"].append(f"{q} QueryTable.Refreshing: {exc}")
+                continue
+            budget()
+            point("REFRESH_ALL_POLL_CONNECTION", query=q, reason=reason)
+            try:
+                st["oledb_refreshing"] = bool(qt.WorkbookConnection.OLEDBConnection.Refreshing)
+            except Exception as exc:
+                # Some Mashup/OLEDB drivers do not expose this optional second probe.
+                st["oledb_probe_note"] = str(exc)[:300]
+            if st.get("query_refreshing") is True or st.get("oledb_refreshing") is True:
+                busy.append(q)
+        budget()
+        point("REFRESH_ALL_POLL_CALCULATION", reason=reason)
+        try:
+            current["calculation_state"] = int(excel.CalculationState)
+            if current["calculation_state"] not in (0, 1, 2):
+                raise RuntimeError(f"Unexpected CalculationState {current['calculation_state']}")
+        except Exception as exc:
+            t3["probe_errors"].append(f"CalculationState: {exc}")
+            current["error"] = str(exc)[:300]
+        t3["still_refreshing"] = busy
+        t3["calculation_state"] = current["calculation_state"]
+        if busy:
+            t3["async_drain_required"] = True
+        point("REFRESH_ALL_POLL_DONE", reason=reason, query=",".join(busy))
+        if t3["probe_errors"]:
+            raise RuntimeError("Refresh All probe failed: " + "; ".join(t3["probe_errors"])[:500])
+        budget()
+        return not busy and current["calculation_state"] == XL_CALC_DONE
+
+    ok = False
+    try:
+        # Persist before calling COM. Keep heartbeat running even if RefreshAll is synchronous.
+        point("REFRESH_ALL_BEGIN")
+        if heartbeat_path is not None:
+            hb = threading.Thread(target=refresh_heartbeat,
+                                  args=(heartbeat_path, stop, started), kwargs={"clock": clock}, daemon=True)
+            hb.start()
+        budget()
+        point("REFRESH_ALL_ISSUE")
+        wb.RefreshAll()  # Exactly once; no fallback to an in-order refresh.
+        t3["refreshall_returned"] = True
+        point("REFRESH_ALL_RETURNED")
+        budget()
+        idle = probe("initial")
+        # Even an initially idle background refresh must pass the async drain barrier. In
+        # synchronous mode, only observed asynchronous work requires the barrier.
+        while True:
+            budget()
+            if t3["async_drain_required"] and (not t3["async_drain_completed"] or t3["still_refreshing"]):
+                t3["drain_calls"] += 1
+                t3["async_drain_completed"] = False
+                point("REFRESH_ALL_ASYNC_DRAIN_BEGIN")
+                try:
+                    excel.CalculateUntilAsyncQueriesDone()
+                except Exception as exc:
+                    t3["drain_error"] = str(exc)[:300]
+                    raise
+                t3["async_drain_completed"] = True
+                point("REFRESH_ALL_ASYNC_DRAIN_DONE")
+                idle = probe("post_drain")
+            if idle and (not t3["async_drain_required"] or t3["async_drain_completed"]):
+                # A first all-idle probe can race with queued work. Require a quiet re-probe.
+                point("REFRESH_ALL_QUIET_WAIT")
+                sleep(min(2.0, max(0.0, deadline - clock())))
+                idle = probe("quiet_confirmation")
+                if idle and (not t3["async_drain_required"] or t3["async_drain_completed"]):
+                    break
+            else:
+                point("REFRESH_ALL_WAIT")
+                sleep(min(2.0, max(0.0, deadline - clock())))
+                idle = probe("wait")
+        t3["completion_verified"] = True
+        point("REFRESH_ALL_FINAL_INSPECTION")
+        if inspect is not None:
+            inspect()  # caller checkpoints each count, marker and binding read
+        budget()
+        t3["complete"] = True
+        ok = True
+    except Exception as exc:
+        t3["error"] = f"{stage}: {type(exc).__name__}: {exc}"[:1000]
+    finally:
+        # Final report is persisted while the timer/heartbeat are still active.
+        t3["seconds"] = round(max(0.0, clock() - started), 1)
+        if t3["seconds"] >= total_budget:
+            t3["timed_out"] = True
+            t3["error"] = f"{stage}: Refresh All hard budget exceeded ({total_budget}s)"
+            t3["complete"] = False
+            ok = False
+        t3["refresh_attempt_finished"] = True
+        t3["refresh_active"] = False
+        final_stage = "REFRESH_ALL_COMPLETED" if ok else "REFRESH_ALL_FAILED"
+        try:
+            checkpoint(final_stage, seconds=t3["seconds"], refresh_active=False)
+        finally:
+            stop.set()
+            if hb is not None:
+                hb.join(timeout=3)
+                if not hb.is_alive():
+                    try:
+                        atomic_json(heartbeat_path, {"stage": "REFRESH_ALL_HEARTBEAT_STOPPED",
+                                                    "refresh_active": False, "seconds": t3["seconds"],
+                                                    "t": time.time()})
+                    except Exception as exc:
+                        print(f"FORGE T3 final heartbeat write failed: {exc}", flush=True)
+    return ok
 
 
 # ---------------------------------------------------------------- child (does the Excel work)
@@ -785,13 +1026,17 @@ def child(cfg_path):
     def nonblank_rows(lo):
         return sum(1 for row in body_values(lo) if any(v not in (None, "") for v in row))
 
-    def counts(wb):
-        out = {}
+    def counts(wb, checkpoint=None, out=None):
+        out = out if out is not None else {}
         for q, sheet, tbl in order:
+            if checkpoint:
+                checkpoint("REFRESH_ALL_FINAL_COUNT", query=q)
             try:
                 out[q] = nonblank_rows(table(wb, sheet, tbl))
             except Exception as exc:
                 out[q] = f"ERROR {exc}"
+            if checkpoint:
+                checkpoint("REFRESH_ALL_FINAL_COUNT_DONE", query=q)
         return out
 
     def refresh_in_order(wb, label):
@@ -937,21 +1182,27 @@ def child(cfg_path):
         except Exception as exc:
             report["environment"]["extra_query_refresh_" + when] = {"error": str(exc)[:200]}
 
-    def bindings(wb):
-        """a27c: each loaded table's connection, its RefreshWithRefreshAll and the query it is bound to."""
-        out = {}
+    def bindings(wb, checkpoint=None, out=None, prefix="T3_BINDINGS_BEFORE"):
+        """Each loaded table's connection, RefreshWithRefreshAll and exact query binding."""
+        out = out if out is not None else {}
         for q, sheet, tbl in order:
-            st = {}
+            st = out[q] = {}
+            if checkpoint:
+                checkpoint(prefix + "_CONNECTION", query=q)
             try:
                 qt = table(wb, sheet, tbl).QueryTable
                 conn = qt.WorkbookConnection
                 st["connection"] = str(conn.Name)
                 st["refresh_with_refresh_all"] = bool(conn.RefreshWithRefreshAll)
+                if checkpoint:
+                    checkpoint(prefix + "_COMMAND", query=q)
                 try:
                     cmd = qt.CommandText
                     st["command_text"] = " ".join(map(str, cmd)) if isinstance(cmd, (tuple, list)) else str(cmd)
                 except Exception as exc:
                     st["command_text"] = f"ERROR {exc}"[:200]
+                if checkpoint:
+                    checkpoint(prefix + "_DATE", query=q)
                 try:
                     st["refresh_date"] = str(conn.OLEDBConnection.RefreshDate)
                 except Exception as exc:
@@ -959,60 +1210,89 @@ def child(cfg_path):
                     st["refresh_date_error"] = str(exc)[:120]
                 # Generator binds exactly SELECT * FROM [query]. Connection display names cannot
                 # establish the binding (they may be changed or misleading).
+                if checkpoint:
+                    checkpoint(prefix + "_QUERY", query=q)
                 st["bound"] = (str(wb.Queries(q).Name) == q and
                                bool(re.fullmatch(r"\s*SELECT\s+\*\s+FROM\s+\[" + re.escape(q) + r"\]\s*;?\s*",
                                                  st["command_text"], flags=re.IGNORECASE)))
             except Exception as exc:
                 st["error"] = str(exc)[:200]
-            out[q] = st
+            if checkpoint:
+                checkpoint(prefix + "_DONE", query=q)
         return out
 
-    def clear_tables(wb, sentinel=False):
-        planted = {}
+    def clear_tables(wb, sentinel=False, checkpoint=None, planted=None):
+        planted = planted if planted is not None else {}
         for q, sheet, tbl in order:
+            if sentinel:
+                planted[q] = False  # pending is never mistaken for planted
+            if checkpoint:
+                checkpoint("T3_SENTINEL_TABLE_BEGIN", query=q)
             try:
                 lo = table(wb, sheet, tbl)
+                if checkpoint:
+                    checkpoint("T3_SENTINEL_CLEAR", query=q)
                 if lo.DataBodyRange is not None:
                     lo.DataBodyRange.ClearContents()
                 if sentinel:
                     # A worksheet cell below an empty table is NOT freshness evidence. Ensure
                     # the marker belongs to the actual query table's DataBodyRange, even at zero rows.
+                    if checkpoint:
+                        checkpoint("T3_SENTINEL_INSERT_ROW", query=q)
                     if lo.DataBodyRange is None:  # a27e1: insert-row write first (proven natively in A25C)
                         try:
                             lo.Range.Cells(2, 1).Value = sentinel_value
                         except Exception:
                             pass
+                    if checkpoint:
+                        checkpoint("T3_SENTINEL_LISTROWS", query=q)
                     if lo.DataBodyRange is None:
                         try:
                             lo.ListRows.Add()
                         except Exception:
                             if lo.DataBodyRange is None:
+                                if checkpoint:
+                                    checkpoint("T3_SENTINEL_RESIZE", query=q)
                                 r = lo.Range
                                 lo.Resize(r.Resize(int(r.Rows.Count) + 1, int(r.Columns.Count)))
+                    if checkpoint:
+                        checkpoint("T3_SENTINEL_BODY", query=q)
                     body = lo.DataBodyRange
                     if body is None:
                         raise RuntimeError("Refresh freshness marker cannot be planted inside empty DataBodyRange")
                     cell = body.Cells(1, 1)
                     sentinel_origins[q] = (int(cell.Row), int(cell.Column))
+                    if checkpoint:
+                        checkpoint("T3_SENTINEL_WRITE", query=q)
                     cell.Value = sentinel_value
+                    if checkpoint:
+                        checkpoint("T3_SENTINEL_VERIFY", query=q)
                     planted[q] = any(v == sentinel_value for row in body_values(lo) for v in row)
             except Exception as exc:
                 report["errors"].append(f"clear {q}: {exc}")
                 if sentinel:
                     planted[q] = False
+            if checkpoint:
+                checkpoint("T3_SENTINEL_TABLE_DONE", query=q)
         return planted
 
-    def sentinels_left(wb):
-        left = []
+    def sentinels_left(wb, checkpoint=None, left=None):
+        left = left if left is not None else []
         for q, sheet, tbl in order:
+            if checkpoint:
+                checkpoint("REFRESH_ALL_FINAL_SENTINEL_BODY", query=q)
             try:
                 in_table = any(v == sentinel_value for row in body_values(table(wb, sheet, tbl)) for v in row)
                 origin = sentinel_origins.get(q)
+                if checkpoint:
+                    checkpoint("REFRESH_ALL_FINAL_SENTINEL_ORIGIN", query=q)
                 at_origin = origin is not None and wb.Worksheets(sheet).Cells(*origin).Value == sentinel_value
                 if in_table or at_origin:
                     left.append(q)
             except Exception as exc:
                 left.append(f"{q}: {exc}")
+            if checkpoint:
+                checkpoint("REFRESH_ALL_FINAL_SENTINEL_DONE", query=q)
         return left
 
     wb = None
@@ -1069,49 +1349,45 @@ def child(cfg_path):
         refresh_in_order(wb, PHASES[1])
         check_point(wb, PHASES[1])
 
-        # T3: clear and plant a sentinel in every loaded table, then Refresh All. A table that Refresh All
-        # skipped keeps its sentinel (and fails its row count), so cached values cannot pass.
-        import threading
-        t3 = {"bindings_before": bindings(wb), "sentinel_value": sentinel_value}
-        mark("T3_CLEAR_AND_SENTINEL")
-        t3["sentinel_planted"] = clear_tables(wb, sentinel=True)
-        done = threading.Event()
-        t0 = time.monotonic()
-        deadline = t0 + cfg["total_budget"]
+        # T3: persist an incomplete report before any setup/refresh COM call.
+        background = bool(cfg.get("t3_background"))
+        t3 = {"sentinel_value": sentinel_value, "sentinel_planted": {}, "bindings_before": {},
+              "background_query": {}, "complete": False, "refresh_attempt_finished": False,
+              "refresh_mode": "diagnostic_background" if background else "as_built_sync"}
+        report["tests"][PHASES[2]] = t3
 
-        def heartbeat():
-            while not done.wait(15):
-                mark("REFRESH_ALL_RUNNING", seconds=round(time.monotonic() - t0))
+        def t3_checkpoint(stage, **kw):
+            if t3.get("refresh_active") is True:
+                kw.setdefault("refresh_active", True)
+                kw.setdefault("seconds", round(time.monotonic() - t3["refresh_started_monotonic"], 1))
+                t3["seconds"] = kw["seconds"]
+            t3["checkpoint"] = {"stage": stage, **kw, "t": time.time()}
+            # Save completed substeps first, then mark the *next* main-thread COM operation.
+            save_report()
+            mark(stage, **kw)
 
-        mark("REFRESH_ALL")
-        hb = threading.Thread(target=heartbeat, daemon=True)
-        hb.start()
-        try:
-            wb.RefreshAll()
-        except Exception as exc:
-            t3["error"] = str(exc)
-        finally:
-            done.set()
-            hb.join()
-        busy, probe_errors = [], []
-        while True:
-            busy, probe_errors = [], []
-            for q, sheet, tbl in order:
-                try:
-                    if table(wb, sheet, tbl).QueryTable.Refreshing:
-                        busy.append(q)
-                except Exception as exc:
-                    probe_errors.append(f"{q}: {exc}")
-            if not busy or time.monotonic() >= deadline:
-                break
-            mark("REFRESH_ALL_WAIT", query=",".join(busy), seconds=round(time.monotonic() - t0))
-            time.sleep(2)
-        t3.update({"seconds": round(time.monotonic() - t0, 1), "still_refreshing": busy,
-                   "probe_errors": probe_errors, "counts": counts(wb), "sentinel_left": sentinels_left(wb),
-                   "bindings_after": bindings(wb)})
-        report["tests"]["T3_refresh_all"] = t3
-        save_report()
-        check_point(wb, PHASES[2])
+        t3_checkpoint("T3_PREPARE")
+        bindings(wb, checkpoint=t3_checkpoint, out=t3["bindings_before"])
+        t3_checkpoint("T3_CLEAR_AND_SENTINEL")
+        clear_tables(wb, sentinel=True, checkpoint=t3_checkpoint, planted=t3["sentinel_planted"])
+        if not all(t3["sentinel_planted"].get(q) is True for q, _, _ in order):
+            t3["error"] = "Cannot verify T3 freshness: a table's sentinel was not planted"
+            t3_checkpoint("T3_PREPARE_FAILED")
+        else:
+            configure_background_queries(wb, order, table, t3_checkpoint,
+                                         enable=background, results=t3["background_query"])
+
+            def inspect():
+                t3["counts"] = {}
+                counts(wb, checkpoint=t3_checkpoint, out=t3["counts"])
+                t3["sentinel_left"] = []
+                sentinels_left(wb, checkpoint=t3_checkpoint, left=t3["sentinel_left"])
+                t3["bindings_after"] = {}
+                bindings(wb, checkpoint=t3_checkpoint, out=t3["bindings_after"], prefix="REFRESH_ALL_FINAL_BINDINGS")
+
+            if run_refresh_all(wb, excel, order, table, t3, t3_checkpoint, cfg["total_budget"],
+                               heartbeat_path=cfg["heartbeat"], inspect=inspect, background=background):
+                check_point(wb, PHASES[2])
         mark("DONE")
     except Exception as exc:
         report["errors"].append(str(exc))
@@ -1215,10 +1491,21 @@ def verdict(rep, expected, table_budget, total_budget, order=A24_ORDER, retired=
     cleared = tests.get("T2_counts_after_clear", {}) or {}
     add("Clear leaves no data in query tables", set(cleared) == set(query_names) and all(isinstance(v, int) and v == 0 for v in cleared.values()), json.dumps(cleared))
     t3 = tests.get("T3_refresh_all", {}) or {}
-    if "counts" in t3:
+    add("T3 ran actual Refresh All and verified completion",
+        t3.get("refreshall_returned") is True and t3.get("completion_verified") is True
+        and t3.get("refresh_attempt_finished") is True and t3.get("complete") is True
+        and t3.get("timed_out") is False, json.dumps(t3.get("checkpoint"))[:300])
+    add("T3 uses as-built synchronous refresh (background diagnostics cannot certify)",
+        t3.get("refresh_mode") == "as_built_sync", t3.get("refresh_mode"))
+    required, completed = t3.get("async_drain_required"), t3.get("async_drain_completed")
+    add("T3 required async drain completed", isinstance(required, bool) and isinstance(completed, bool)
+        and (not required or completed) and not t3.get("drain_error"),
+        f"required {required}, completed {completed}, error {t3.get('drain_error')}")
+    add("T3 final calculation state is xlDone", t3.get("calculation_state") == XL_CALC_DONE, str(t3.get("calculation_state")))
+    if isinstance(t3.get("counts"), dict):
         add("T3 Refresh All raised no error", "error" not in t3, str(t3.get("error", ""))[:200])
-        add("T3 nothing still refreshing", not t3.get("still_refreshing"), ",".join(t3.get("still_refreshing", [])))
-        add("T3 refresh state readable", not t3.get("probe_errors"), "; ".join(t3.get("probe_errors", []))[:200])
+        add("T3 nothing still refreshing", t3.get("still_refreshing") == [], json.dumps(t3.get("still_refreshing")))
+        add("T3 refresh state readable", t3.get("probe_errors") == [], json.dumps(t3.get("probe_errors"))[:200])
         add(f"T3 Refresh All under {total_budget}s", isinstance(t3.get("seconds"), (int, float)) and t3["seconds"] <= total_budget, f"{t3.get('seconds')}s")
         add("T3 counts include every loaded table", set(t3["counts"]) == set(query_names), json.dumps(t3["counts"]))
         phase_counts[PHASES[2]] = dict(t3["counts"])
@@ -1471,8 +1758,13 @@ def write_markdown(path, rep, checks, failed, expected, summary_expected, src):
             lines.append(f"| {s['query']} | {s['rows']} | {s['seconds']} | {str(s['error'])[:120]} |")
         lines.append("")
     t3 = rep.get("tests", {}).get("T3_refresh_all", {})
-    lines += ["## T3 Refresh All", "", f"{t3.get('seconds')}s; still refreshing: {t3.get('still_refreshing')}; counts: {json.dumps(t3.get('counts'))}",
-              f"Freshness: sentinel planted {json.dumps(t3.get('sentinel_planted'))}; left after Refresh All {json.dumps(t3.get('sentinel_left'))}", ""]
+    lines += ["## T3 Refresh All", "", f"Mode: {t3.get('refresh_mode')}; {t3.get('seconds')}s; complete: {t3.get('complete')}; RefreshAll returned: {t3.get('refreshall_returned')}",
+              f"Last main checkpoint: {json.dumps(t3.get('checkpoint'))}",
+              f"Async drain required/completed: {t3.get('async_drain_required')}/{t3.get('async_drain_completed')}; calls: {t3.get('drain_calls')}; calculation state {t3.get('calculation_state')}",
+              f"Last poll: {json.dumps(t3.get('current_probe'))}",
+              f"Still refreshing: {t3.get('still_refreshing')}; counts: {json.dumps(t3.get('counts'))}",
+              f"Freshness: sentinel planted {json.dumps(t3.get('sentinel_planted'))}; left after Refresh All {json.dumps(t3.get('sentinel_left'))}",
+              f"BackgroundQuery readbacks: {json.dumps(t3.get('background_query'))}", ""]
     lines += ["## Python vs Power Query parity", "", f"Reference: {rep.get('python_reference')}", f"Mode: {rep.get('parity_mode')}", "",
               "| Table | Python rows | Power Query rows | Only in Python | Only in Power Query |", "| --- | --- | --- | --- | --- |"]
     for label in PHASES:
@@ -1533,6 +1825,8 @@ def main():
     ap.add_argument("--inactivity", type=int, default=600, help="kill Excel after this many seconds with no progress")
     ap.add_argument("--macros-on", action="store_true", help="run with macros enabled (not prod-like)")
     ap.add_argument("--fast-combine", action="store_true", help="keep FastCombine as built (not prod-like)")
+    ap.add_argument("--t3-background", action="store_true",
+                    help="diagnostic only: set T3 BackgroundQuery on supported loaded connections; cannot certify release")
     a = ap.parse_args()
     import shutil
     src = Path(a.workbook).resolve()
@@ -1556,33 +1850,58 @@ def main():
             expected = {q: n for q, n in expected.items() if q in {item[0] for item in order}}
         cfg = {"summary": summary_expected, "order": order, "connection_only": retired, "copy": str(copy), "progress": str(copy) + ".progress.json",
                "result": str(copy) + ".workflow_raw.json", "pidfile": str(copy) + ".excel_pid", "table_budget": a.table_budget,
+               "heartbeat": str(copy) + ".heartbeat.json", "t3_background": a.t3_background,
                "total_budget": a.total_budget, "macros_on": a.macros_on, "fast_combine": a.fast_combine}
         cfg_path = str(copy) + ".cfg.json"
         Path(cfg_path).write_text(json.dumps(cfg), encoding="utf-8")
-        for f in (cfg["progress"], cfg["result"], cfg["pidfile"]):
+        for f in (cfg["progress"], cfg["result"], cfg["pidfile"], cfg["heartbeat"]):
             Path(f).unlink(missing_ok=True)
         proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--_child", cfg_path])
         last, last_stage, last_t, stalled = "", "", time.monotonic(), ""
-        refresh_started = None
+        refresh_started, refresh_finished = None, False
+        last_heartbeat = ""
         stopped_reason = ""
         while proc.poll() is None:
+            # Read main-thread checkpoints and heartbeat separately: a heartbeat cannot obscure
+            # the exact COM operation the main thread may be blocked inside.
             try:
                 cur = Path(cfg["progress"]).read_text(encoding="utf-8")
                 if cur != last:
-                    p = json.loads(cur)
+                    msg = json.loads(cur)
                     last, last_t = cur, time.monotonic()
-                    last_stage = p.get("stage", "")
-                    if last_stage.startswith("REFRESH_ALL"):
-                        if refresh_started is None:
-                            refresh_started = last_t - max(0, p.get("seconds", 0))
-                    else:
-                        refresh_started = None
-                    print("FORGE workflow:", last_stage, p.get("test", ""), p.get("query", ""), flush=True)
-            except Exception:
+                    last_stage = msg.get("stage", "")
+                    refresh_started, refresh_finished = watchdog_refresh_message(
+                        last_t, refresh_started, refresh_finished, msg)
+                    print("FORGE workflow:", last_stage, msg.get("test", ""), msg.get("query", ""), flush=True)
+            except (OSError, ValueError, TypeError):
                 pass
+            try:
+                cur = Path(cfg["heartbeat"]).read_text(encoding="utf-8")
+                if cur != last_heartbeat:
+                    msg = json.loads(cur)
+                    last_heartbeat = cur
+                    # A stale or final heartbeat must not extend inactivity after completion.
+                    if not refresh_finished:
+                        last_t = time.monotonic()
+                        refresh_started, refresh_finished = watchdog_refresh_message(
+                            last_t, refresh_started, refresh_finished, msg)
+                        print("FORGE T3 heartbeat:", msg.get("seconds"), "s; last main stage:", last_stage, flush=True)
+            except (OSError, ValueError, TypeError):
+                pass
+            # If the main thread moved on before the one-second observer saw the final marker,
+            # the persisted report can prove explicit completion. Never reset merely because a
+            # different progress stage was observed.
+            if refresh_started is not None and not refresh_finished and not last_stage.startswith("REFRESH_ALL"):
+                try:
+                    partial = json.loads(Path(cfg["result"]).read_text(encoding="utf-8"))
+                    phase = (partial.get("tests") or {}).get(PHASES[2]) or {}
+                    if phase.get("refresh_attempt_finished") is True:
+                        refresh_started, refresh_finished = None, True
+                except (OSError, ValueError, TypeError):
+                    pass
             stopped_reason = timeout_reason(time.monotonic(), last_t, refresh_started, a.inactivity, a.total_budget)
             if stopped_reason:
-                stalled = last
+                stalled = last or "no main-thread checkpoint"
                 proc.kill()
                 proc.wait(timeout=10)
                 try:
@@ -1594,11 +1913,12 @@ def main():
             time.sleep(1)
         if Path(cfg["result"]).exists():
             rep = json.loads(Path(cfg["result"]).read_text(encoding="utf-8"))
-        if stalled:
-            if last_stage in ("QUIT", "DONE"):
+        if stopped_reason:
+            phase = (rep.get("tests") or {}).get(PHASES[2]) or {}
+            if last_stage in ("QUIT", "DONE") and phase.get("complete") is True:
                 rep.setdefault("notes", []).append("Excel hung while quitting after the tests finished; the tests themselves completed.")
             else:
-                rep["errors"].append(f"{stopped_reason} at {stalled}")
+                rep["errors"].append(f"{stopped_reason} at main checkpoint {stalled}; heartbeat {last_heartbeat or 'none'}")
         elif proc.returncode not in (0, None):
             rep["errors"].append(f"Excel child exited with code {proc.returncode}")
         snapshots = {}
@@ -1630,6 +1950,10 @@ def main():
     checks = verdict(rep, expected, a.table_budget, a.total_budget, order, retired, strict_phase=True)
     failed = hard_failures(checks)
     rep["verdict"] = "PASS" if checks and not failed else "FAIL"
+    if a.t3_background:
+        rep["diagnostic_only"] = True
+        rep["diagnostic_workflow_healthy"] = bool(checks) and all(
+            c["check"] == "T3 uses as-built synchronous refresh (background diagnostics cannot certify)" for c in failed)
     rep["companion_commit"] = promote_companion(manifest) if rep["verdict"] == "PASS" else {"status": "NOT_PROMOTED (gate did not pass)"}
     if rep["companion_commit"].get("status") == "FAILED":
         checks.append({"check": "Dev companion promoted after PASS", "pass": False, "detail": rep["companion_commit"].get("error", ""), "section": "companion"})

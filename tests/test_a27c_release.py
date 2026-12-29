@@ -140,10 +140,17 @@ def test_gate_recalculates_before_every_snapshot():
 
 
 def test_t3_clears_and_plants_a_sentinel_before_refresh_all():
-    src = (ROOT / "tools" / "dev_workflow_gate.py").read_text(encoding="utf-8")
-    t3 = src[src.index('t3 = {"bindings_before": bindings(wb), "sentinel_value": sentinel_value}'):src.index("check_point(wb, PHASES[2])")]
-    assert t3.index("clear_tables(wb, sentinel=True)") < t3.index("wb.RefreshAll()") < t3.index('"sentinel_left": sentinels_left(wb)')
-    assert '"bindings_after": bindings(wb)' in t3
+    import inspect
+    src = inspect.getsource(gate.child)
+    start = src.index('t3_checkpoint("T3_PREPARE")')
+    t3 = src[start:src.index("check_point(wb, PHASES[2])")]
+    assert t3.index("clear_tables(wb, sentinel=True") < t3.index("run_refresh_all(wb, excel")
+    assert 'sentinels_left(wb, checkpoint=t3_checkpoint' in t3
+    assert 'out=t3["bindings_after"]' in t3
+    # The inspection callback actually runs only after RefreshAll + verified completion barrier.
+    refresh = inspect.getsource(gate.run_refresh_all)
+    assert refresh.count("wb.RefreshAll()") == 1
+    assert refresh.index("wb.RefreshAll()") < refresh.index('probe("quiet_confirmation")') < refresh.index("inspect()")
 
 
 def test_patch_refuses_a_second_run(tmp_path):
