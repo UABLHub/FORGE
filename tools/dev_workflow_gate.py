@@ -927,10 +927,12 @@ def run_refresh_all(wb, excel, order, table, t3, checkpoint, total_budget, heart
                     t3["drain_error"] = str(exc)[:300]
                     raise
                 t3["async_drain_completed"] = True
+                pending_since = None  # a27h: quiet is measured after the last drain
                 point("REFRESH_ALL_ASYNC_DRAIN_DONE")
                 idle = probe("post_drain")
             if idle and (not t3["async_drain_required"] or t3["async_drain_completed"]):
                 # A first all-idle probe can race with queued work. Require a quiet re-probe.
+                pending_since = None  # a27h: an idle probe ends any pending interval
                 point("REFRESH_ALL_QUIET_WAIT")
                 sleep(min(2.0, max(0.0, deadline - clock())))
                 idle = probe("quiet_confirmation")
@@ -1107,8 +1109,12 @@ def child(cfg_path):
             except Exception as exc:
                 out["set_calculation_error"] = str(exc)[:200]
             excel.CalculateFull()
+            next_mark = time.monotonic() + 30  # a27h: keep the watchdog informed during the wait
             while int(excel.CalculationState) != XL_CALC_DONE and time.monotonic() - t0 < 300:
                 time.sleep(0.5)
+                if time.monotonic() >= next_mark:
+                    mark("RECALC_WAIT", test=label, seconds=round(time.monotonic() - t0))
+                    next_mark += 30
             out["calculation_mode"] = int(excel.Calculation)
             out["calculation_state"] = int(excel.CalculationState)
         except Exception as exc:

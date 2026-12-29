@@ -83,3 +83,36 @@ def test_patch_refuses_second_run():
     p = subprocess.run([sys.executable, str(ROOT / "tools" / "patches" / "a27h_calc_pending.py"), str(ROOT)],
                        capture_output=True, text=True, timeout=30)
     assert p.returncode == 1 and "already applied" in p.stderr
+
+
+def test_rerefresh_near_grace_restarts_the_quiet_interval():
+    # Reviewer's M1 case: pending from the start, a table refreshes again around the grace probe,
+    # the drain returns at t~150. xlPending may only be accepted after a full fresh quiet interval.
+    h = FakeT3(busy=lambda t: 119 <= t < 140, calc=lambda t: 2, budget=1000, drain_seconds=30)
+    assert h.run() is True, h.t3
+    last_busy = max(x[1] for x in h.log if x[0] == "refreshing" and x[2])
+    inspect_at = next(x for x in h.log if x[0] == "inspect")[1]
+    assert inspect_at - last_busy >= gate.CALC_PENDING_GRACE, (last_busy, inspect_at)
+    assert h.t3["calculation_pending_unresolved"] is True
+
+
+def test_successful_calculate_nudge_clears_pending():
+    h = FakeT3(calc=lambda t: 2, budget=600)
+    state = {"calculated": False}
+
+    def calculate():
+        h.record("calculate")
+        state["calculated"] = True
+    h.excel.Calculate = calculate  # instance attribute on the fake Excel
+    h._calc = lambda t: 0 if state["calculated"] else 2
+    assert h.run() is True, h.t3
+    assert "calculate" in h.kinds() and "calc_nudge_error" not in h.t3
+    assert h.t3["calculation_pending_unresolved"] is False and h.t3["calculation_state"] == gate.XL_CALC_DONE
+    assert next(x for x in h.log if x[0] == "inspect")[1] < gate.CALC_PENDING_GRACE
+
+
+def test_recalc_wait_marks_progress_for_the_watchdog():
+    src = (ROOT / "tools" / "dev_workflow_gate.py").read_text(encoding="utf-8")
+    body = src[src.index("    def recalc(label):"):]
+    body = body[:body.index("\n    def ", 10)]
+    assert 'mark("RECALC_WAIT"' in body and "next_mark += 30" in body

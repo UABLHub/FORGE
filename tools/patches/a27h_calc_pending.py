@@ -12,7 +12,8 @@ waited out the 1,800 s budget and failed.
    Calculate each probe). If it is still xlPending after CALC_PENDING_GRACE seconds of
    continuous, repeatedly probed quiet, stop waiting and record calculation_pending_unresolved.
 2. Verdict (D9: hard = Power Query health): a lone xlPending state with nothing refreshing is
-   reported as an advisory with its evidence. Still hard: anything refreshing, probe errors,
+   reported as an advisory with its evidence. Quiet is measured from the last drain or idle
+   probe; recalc() marks progress every 30 s so the watchdog never sees a silent wait. Still hard: anything refreshing, probe errors,
    timeouts, xlCalculating, recalculation errors, Manual mode, and any real Excel error value.
 
 Usage: python tools/patches/a27h_calc_pending.py [repo-root]. Refuses a second run.
@@ -76,6 +77,22 @@ ANCHORS = (
      "            else:\n"
      "                add(f\"Executive Summary recalculated after {label}\", \"error\" not in got and got.get(\"calculation_state\") == XL_CALC_DONE\n"
      "                    and got.get(\"calculation_mode\") == XL_CALC_AUTOMATIC, _rc)\n"),
+    ("                t3[\"async_drain_completed\"] = True\n"
+     "                point(\"REFRESH_ALL_ASYNC_DRAIN_DONE\")\n",
+     "                t3[\"async_drain_completed\"] = True\n"
+     "                pending_since = None  # a27h: quiet is measured after the last drain\n"
+     "                point(\"REFRESH_ALL_ASYNC_DRAIN_DONE\")\n"),
+    ("                point(\"REFRESH_ALL_QUIET_WAIT\")\n",
+     "                pending_since = None  # a27h: an idle probe ends any pending interval\n"
+     "                point(\"REFRESH_ALL_QUIET_WAIT\")\n"),
+    ("            while int(excel.CalculationState) != XL_CALC_DONE and time.monotonic() - t0 < 300:\n"
+     "                time.sleep(0.5)\n",
+     "            next_mark = time.monotonic() + 30  # a27h: keep the watchdog informed during the wait\n"
+     "            while int(excel.CalculationState) != XL_CALC_DONE and time.monotonic() - t0 < 300:\n"
+     "                time.sleep(0.5)\n"
+     "                if time.monotonic() >= next_mark:\n"
+     "                    mark(\"RECALC_WAIT\", test=label, seconds=round(time.monotonic() - t0))\n"
+     "                    next_mark += 30\n"),
 )
 
 
