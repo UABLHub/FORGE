@@ -18,5 +18,6 @@ def test_a27e_replay_refuses_already_patched_tree_without_changes(tmp_path):
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "patches" / "a27e_pq_health_imports.py"), str(tmp_path)],
                        capture_output=True, text=True, timeout=30)
     assert r.returncode != 0, r.stdout + r.stderr
-    assert "already applied" in (r.stdout + r.stderr).lower()
+    # Later releases (A27F+) change the version line, so A27E reports a base mismatch instead; both refuse.
+    assert "refused" in (r.stdout + r.stderr).lower()
     assert [hashlib.sha256(p.read_bytes()).hexdigest() for p in paths] == before

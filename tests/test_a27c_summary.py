@@ -142,7 +142,8 @@ def test_native_build_reapplies_the_direct_formulas(tmp_path):
     fake = SimpleNamespace(Worksheets=lambda name: SimpleNamespace(Range=lambda a: cells[a]))
     marks = []
     g._a27c_post_load_summary_formulas_com(fake, formulas, lambda stage, **kw: marks.append(stage))
-    assert {a: r.Formula for a, r in cells.items()} == formulas and marks == ["A27C_SUMMARY_FORMULAS_DONE"]
+    # a27f: entered with Formula2 (array semantics); .Formula would gain implicit intersection natively
+    assert {a: getattr(r, "Formula2", None) for a, r in cells.items()} == formulas and marks == ["A27C_SUMMARY_FORMULAS_DONE"]
     with pytest.raises(RuntimeError):
         g._a27c_post_load_summary_formulas_com(fake, {}, None)  # fail closed: never leave #REF! silently
     checks = g._clean_build_integrity_gate()
