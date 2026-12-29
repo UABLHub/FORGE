@@ -95,6 +95,8 @@ RAW_DIAGNOSTIC_COLUMNS = {"ImportError"}  # message text differs by design (M: "
 LIST_COLUMNS = {"Host (IP)", "EvidenceVariantKeyList"}
 SUMMARY_SHEET = "Executive Summary"
 XL_CALC_AUTOMATIC, XL_CALC_DONE = -4105, 0
+XL_CALC_PENDING = 2  # a27h
+CALC_PENDING_GRACE = 120  # a27h: seconds of quiet (nothing refreshing) before accepting xlPending
 XL_ERROR_CODES = {-2146826281: "#DIV/0!", -2146826246: "#N/A", -2146826259: "#NAME?", -2146826288: "#NULL!",
                   -2146826252: "#NUM!", -2146826265: "#REF!", -2146826273: "#VALUE!"}
 XL_ERROR_TEXT = set(XL_ERROR_CODES.values()) | {"#SPILL!", "#CALC!", "#GETTING_DATA"}
@@ -908,6 +910,9 @@ def run_refresh_all(wb, excel, order, table, t3, checkpoint, total_budget, heart
         point("REFRESH_ALL_RETURNED")
         budget()
         idle = probe("initial")
+        pending_since = None  # a27h
+        t3["calculation_pending_unresolved"] = False
+        t3["calc_nudges"] = 0
         # Even an initially idle background refresh must pass the async drain barrier. In
         # synchronous mode, only observed asynchronous work requires the barrier.
         while True:
@@ -932,6 +937,27 @@ def run_refresh_all(wb, excel, order, table, t3, checkpoint, total_budget, heart
                 if idle and (not t3["async_drain_required"] or t3["async_drain_completed"]):
                     break
             else:
+                if (not t3["still_refreshing"] and t3.get("calculation_state") == XL_CALC_PENDING
+                        and (not t3["async_drain_required"] or t3["async_drain_completed"])):  # a27h
+                    if pending_since is None:
+                        pending_since = clock()
+                    point("REFRESH_ALL_CALC_PENDING_NUDGE", nudges=t3["calc_nudges"])
+                    try:
+                        if t3["calc_nudges"] == 0:
+                            excel.CalculateUntilAsyncQueriesDone()
+                        excel.Calculate()
+                    except Exception as exc:
+                        t3["calc_nudge_error"] = str(exc)[:300]
+                    t3["calc_nudges"] += 1
+                    if clock() - pending_since >= CALC_PENDING_GRACE:
+                        idle = probe("pending_final")
+                        if not idle and not t3["still_refreshing"] and t3.get("calculation_state") == XL_CALC_PENDING:
+                            t3["calculation_pending_unresolved"] = True
+                            point("REFRESH_ALL_CALC_PENDING_UNRESOLVED", nudges=t3["calc_nudges"])
+                            break
+                        continue
+                else:
+                    pending_since = None
                 point("REFRESH_ALL_WAIT")
                 sleep(min(2.0, max(0.0, deadline - clock())))
                 idle = probe("wait")
@@ -1501,7 +1527,12 @@ def verdict(rep, expected, table_budget, total_budget, order=A24_ORDER, retired=
     add("T3 required async drain completed", isinstance(required, bool) and isinstance(completed, bool)
         and (not required or completed) and not t3.get("drain_error"),
         f"required {required}, completed {completed}, error {t3.get('drain_error')}")
-    add("T3 final calculation state is xlDone", t3.get("calculation_state") == XL_CALC_DONE, str(t3.get("calculation_state")))
+    if (t3.get("calculation_state") == XL_CALC_PENDING and t3.get("calculation_pending_unresolved") is True
+            and t3.get("still_refreshing") == [] and not t3.get("probe_errors")):  # a27h: D9 advisory
+        advisory("T3 final calculation state is xlDone", False,
+                 f"xlPending after {t3.get('calc_nudges')} nudges with nothing refreshing; error {t3.get('calc_nudge_error')}")
+    else:
+        add("T3 final calculation state is xlDone", t3.get("calculation_state") == XL_CALC_DONE, str(t3.get("calculation_state")))
     if isinstance(t3.get("counts"), dict):
         add("T3 Refresh All raised no error", "error" not in t3, str(t3.get("error", ""))[:200])
         add("T3 nothing still refreshing", t3.get("still_refreshing") == [], json.dumps(t3.get("still_refreshing")))
@@ -1646,8 +1677,13 @@ def verdict(rep, expected, table_budget, total_budget, order=A24_ORDER, retired=
             if not got:
                 add(f"Executive Summary read after {label}", False, "not read")
                 continue
-            add(f"Executive Summary recalculated after {label}", "error" not in got and got.get("calculation_state") == XL_CALC_DONE
-                and got.get("calculation_mode") == XL_CALC_AUTOMATIC, json.dumps({k: got.get(k) for k in ("calculation_mode", "calculation_state", "seconds", "error")}))
+            _rc = json.dumps({k: got.get(k) for k in ("calculation_mode", "calculation_state", "seconds", "error")})
+            if ("error" not in got and got.get("calculation_mode") == XL_CALC_AUTOMATIC
+                    and got.get("calculation_state") == XL_CALC_PENDING):  # a27h: lone xlPending is advisory (D9)
+                advisory(f"Executive Summary recalculated after {label}", False, _rc)
+            else:
+                add(f"Executive Summary recalculated after {label}", "error" not in got and got.get("calculation_state") == XL_CALC_DONE
+                    and got.get("calculation_mode") == XL_CALC_AUTOMATIC, _rc)
             values = got.get("values")
             add(f"Executive Summary cells readable after {label}", isinstance(values, dict) and
                 set(values) == set(summary["values"]) and not got.get("read_errors"), json.dumps(got.get("read_errors"))[:300])

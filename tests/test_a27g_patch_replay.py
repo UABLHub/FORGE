@@ -25,7 +25,16 @@ def replay(target):
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_a27g_exact_replay_and_second_run_refused(tmp_path, newline):
     p = load_patch()
-    patched = (ROOT / p.TARGET).read_text(encoding="utf-8")
+    patched = (ROOT / p.TARGET).read_text(encoding="utf-8").replace("\r\n", "\n")
+    later = ROOT / "tools" / "patches" / "a27h_calc_pending.py"
+    if p.digest(patched) != p.AFTER_SHA256 and later.exists():
+        # A27H is applied on top of A27G: undo its anchors to recover the exact A27G output.
+        spec = importlib.util.spec_from_file_location("a27h_patch", later)
+        h = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(h)
+        for old_text, new_text in reversed(h.ANCHORS):
+            assert patched.count(new_text) == 1
+            patched = patched.replace(new_text, old_text, 1)
     assert p.digest(patched) == p.AFTER_SHA256
     base = patched
     # Recover the exact pre-patch bytes from independently hash-checked reverse anchors.
