@@ -464,7 +464,7 @@ def test_unrelated_or_stale_manifest_and_workbook_are_rejected(mirror, zero_comp
         "build and gate trees were clean (no local edits to src/ or tools/)"]
     # a different generator file (LF-normalised hash differs) is rejected; a CRLF copy of the same one is not
     crlf = tmp_path / "forge_lite.py"
-    crlf.write_bytes((ROOT / "src" / "forge_lite.py").read_bytes().replace(b"\n", b"\r\n"))
+    crlf.write_bytes((ROOT / "src" / "forge_lite.py").read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     assert _identity_failures(mirror, generator=crlf) == []
     crlf.write_bytes(crlf.read_bytes() + b"# edited\r\n")
     assert _identity_failures(mirror, generator=crlf) == ["generator here equals the build's (SHA-256, line endings normalised)"]
