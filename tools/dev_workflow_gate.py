@@ -1561,13 +1561,13 @@ def verdict(rep, expected, table_budget, total_budget, order=A24_ORDER, retired=
     add("T3 required async drain completed", isinstance(required, bool) and isinstance(completed, bool)
         and (not required or completed) and not t3.get("drain_error"),
         f"required {required}, completed {completed}, error {t3.get('drain_error')}")
-    if "post_snapshot_refreshing" in t3:  # a27h (H03)
-        add("T3 no query table refreshing after the final snapshots",
-            t3.get("post_snapshot_refreshing") == [] and not t3.get("post_snapshot_probe_errors"),
-            json.dumps({k: t3.get(k) for k in ("post_snapshot_refreshing", "post_snapshot_probe_errors")}))
+    add("T3 no query table refreshing after the final snapshots",  # a27h (H03): evidence is mandatory
+        t3.get("post_snapshot_refreshing") == [] and t3.get("post_snapshot_probe_errors") == {},
+        json.dumps({k: t3.get(k) for k in ("post_snapshot_refreshing", "post_snapshot_probe_errors")}))
     if (t3.get("calculation_state") == XL_CALC_PENDING and t3.get("calculation_pending_unresolved") is True
             and t3.get("still_refreshing") == [] and not t3.get("probe_errors")
             and not t3.get("calc_nudge_error") and not t3.get("drain_error")
+            and t3.get("calc_pending_drained") is True and t3.get("calc_nudges") == 1
             and (t3.get("pending_quiet_seconds") or 0) >= CALC_PENDING_GRACE):  # a27h: D9 advisory
         advisory("T3 final calculation state is xlDone", False,
                  f"xlPending after {t3.get('pending_quiet_seconds')} s of quiet with nothing refreshing (drain and Calculate succeeded)")

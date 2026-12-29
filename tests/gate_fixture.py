@@ -64,6 +64,7 @@ def complete_report(counts=None):
         "tests": {"T1_refresh_in_order": copy.deepcopy(steps), "T2_clear_save_reopen_refresh": copy.deepcopy(steps),
                   "T2_counts_after_clear": {q: 0 for q, _, _ in order},
                   "T3_refresh_all": {"seconds": 30, "still_refreshing": [], "probe_errors": [], "counts": dict(counts),
+                                     "post_snapshot_refreshing": [], "post_snapshot_probe_errors": {},  # a27h (H03)
                                      "refresh_mode": "as_built_sync", "refreshall_returned": True, "async_drain_required": False, "async_drain_completed": False,
                                      "completion_verified": True, "complete": True, "refresh_attempt_finished": True, "calculation_state": 0, "timed_out": False,
                                      "sentinel_value": gate.SENTINEL + "test-marker", "sentinel_planted": {q: True for q, _, _ in order}, "sentinel_left": [],

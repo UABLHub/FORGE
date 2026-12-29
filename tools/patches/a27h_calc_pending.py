@@ -80,6 +80,7 @@ ANCHORS = (
      "    if (t3.get(\"calculation_state\") == XL_CALC_PENDING and t3.get(\"calculation_pending_unresolved\") is True\n"
      "            and t3.get(\"still_refreshing\") == [] and not t3.get(\"probe_errors\")\n"
      "            and not t3.get(\"calc_nudge_error\") and not t3.get(\"drain_error\")\n"
+     "            and t3.get(\"calc_pending_drained\") is True and t3.get(\"calc_nudges\") == 1\n"
      "            and (t3.get(\"pending_quiet_seconds\") or 0) >= CALC_PENDING_GRACE):  # a27h: D9 advisory\n"
      "        advisory(\"T3 final calculation state is xlDone\", False,\n"
      "                 f\"xlPending after {t3.get('pending_quiet_seconds')} s of quiet with nothing refreshing (drain and Calculate succeeded)\")\n"
@@ -132,10 +133,9 @@ ANCHORS = (
      "            t3rec[\"post_snapshot_probe_errors\"] = errors\n"
      "            save_report()\n"),
     ("    if (t3.get(\"calculation_state\") == XL_CALC_PENDING and t3.get(\"calculation_pending_unresolved\") is True\n",
-     "    if \"post_snapshot_refreshing\" in t3:  # a27h (H03)\n"
-     "        add(\"T3 no query table refreshing after the final snapshots\",\n"
-     "            t3.get(\"post_snapshot_refreshing\") == [] and not t3.get(\"post_snapshot_probe_errors\"),\n"
-     "            json.dumps({k: t3.get(k) for k in (\"post_snapshot_refreshing\", \"post_snapshot_probe_errors\")}))\n"
+     "    add(\"T3 no query table refreshing after the final snapshots\",  # a27h (H03): evidence is mandatory\n"
+     "        t3.get(\"post_snapshot_refreshing\") == [] and t3.get(\"post_snapshot_probe_errors\") == {},\n"
+     "        json.dumps({k: t3.get(k) for k in (\"post_snapshot_refreshing\", \"post_snapshot_probe_errors\")}))\n"
      "    if (t3.get(\"calculation_state\") == XL_CALC_PENDING and t3.get(\"calculation_pending_unresolved\") is True\n"),
 )
 

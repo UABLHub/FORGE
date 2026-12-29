@@ -54,7 +54,7 @@ def _verdict(mutate):
 def test_verdict_lone_pending_is_advisory_but_other_states_stay_hard():
     def pending(r):
         r["tests"]["T3_refresh_all"].update(calculation_state=2, calculation_pending_unresolved=True, calc_nudges=1,
-                                            pending_quiet_seconds=121.0)
+                                            calc_pending_drained=True, pending_quiet_seconds=121.0)
         r["exec_summary_by_phase"]["T3_refresh_all"].update(calculation_state=2)
     c = _verdict(pending)
     assert c["T3 final calculation state is xlDone"]["severity"] == "advisory"
@@ -135,6 +135,7 @@ def test_h02_quiet_interval_starts_after_a_slow_drain():
 def test_h03_and_verdict_require_quiet_and_no_late_refresh():
     def ok(r):
         r["tests"]["T3_refresh_all"].update(calculation_state=2, calculation_pending_unresolved=True,
+                                            calc_pending_drained=True, calc_nudges=1,
                                             pending_quiet_seconds=121.0, post_snapshot_refreshing=[],
                                             post_snapshot_probe_errors={})
     c = _verdict(ok)
@@ -157,3 +158,18 @@ def test_recalc_wait_marks_progress_for_the_watchdog():
     body = src[src.index("    def recalc(label):"):]
     body = body[:body.index("\n    def ", 10)]
     assert 'mark("RECALC_WAIT"' in body and "next_mark += 30" in body
+
+
+def test_h03_missing_evidence_and_missing_nudge_fail_closed():
+    def ok(r):
+        r["tests"]["T3_refresh_all"].update(calculation_state=2, calculation_pending_unresolved=True,
+                                            calc_pending_drained=True, calc_nudges=1, pending_quiet_seconds=121.0)
+    for key in ("post_snapshot_refreshing", "post_snapshot_probe_errors"):
+        def missing(r, key=key):
+            ok(r); r["tests"]["T3_refresh_all"].pop(key)
+        c = _verdict(missing)["T3 no query table refreshing after the final snapshots"]
+        assert c["severity"] == "hard" and not c["pass"], key
+    for change in ({"calc_pending_drained": False}, {"calc_nudges": 0}, {"calc_nudges": 2}):
+        def no_nudge(r, change=change):
+            ok(r); r["tests"]["T3_refresh_all"].update(change)
+        assert _verdict(no_nudge)["T3 final calculation state is xlDone"]["severity"] == "hard", change
