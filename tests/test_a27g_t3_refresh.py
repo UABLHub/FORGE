@@ -196,6 +196,14 @@ class FakeT3:
                 h.record("calc", value)
                 return value
 
+            def Calculate(self):  # a27h: the pending-state nudge calls Application.Calculate once
+                h.record("calculate")
+                if getattr(h, "calculate_error", False):
+                    raise RuntimeError("Calculate failed")
+                hook = getattr(h, "on_calculate", None)
+                if hook:
+                    hook()
+
             def CalculateUntilAsyncQueriesDone(self):
                 h.record("drain")
                 h.clock.now += h.drain_seconds

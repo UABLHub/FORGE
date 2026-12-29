@@ -16,11 +16,11 @@ from gate_fixture import EXP, complete_report, gate  # noqa: E402
 def test_pending_forever_with_nothing_refreshing_completes_after_grace():
     h = FakeT3(calc=lambda t: 2, budget=600)
     assert h.run() is True, h.t3
-    assert h.t3["calculation_pending_unresolved"] is True and h.t3["calc_nudges"] >= 1
+    assert h.t3["calculation_pending_unresolved"] is True and h.t3["calc_nudges"] == 1
     assert h.t3["completion_verified"] and not h.t3["timed_out"] and h.t3["still_refreshing"] == []
     inspect_at = next(x for x in h.log if x[0] == "inspect")[1]
     assert gate.CALC_PENDING_GRACE <= inspect_at < 600
-    assert h.kinds().count("drain") == 1  # CalculateUntilAsyncQueriesDone once, not per probe
+    assert h.kinds().count("drain") == 1 and h.kinds().count("calculate") == 1  # one nudge, not per probe
     h.assert_main_thread_only()
 
 
@@ -53,7 +53,8 @@ def _verdict(mutate):
 
 def test_verdict_lone_pending_is_advisory_but_other_states_stay_hard():
     def pending(r):
-        r["tests"]["T3_refresh_all"].update(calculation_state=2, calculation_pending_unresolved=True, calc_nudges=60)
+        r["tests"]["T3_refresh_all"].update(calculation_state=2, calculation_pending_unresolved=True, calc_nudges=1,
+                                            pending_quiet_seconds=121.0)
         r["exec_summary_by_phase"]["T3_refresh_all"].update(calculation_state=2)
     c = _verdict(pending)
     assert c["T3 final calculation state is xlDone"]["severity"] == "advisory"
@@ -99,16 +100,56 @@ def test_rerefresh_near_grace_restarts_the_quiet_interval():
 def test_successful_calculate_nudge_clears_pending():
     h = FakeT3(calc=lambda t: 2, budget=600)
     state = {"calculated": False}
-
-    def calculate():
-        h.record("calculate")
-        state["calculated"] = True
-    h.excel.Calculate = calculate  # instance attribute on the fake Excel
+    h.on_calculate = lambda: state.update(calculated=True)
     h._calc = lambda t: 0 if state["calculated"] else 2
     assert h.run() is True, h.t3
-    assert "calculate" in h.kinds() and "calc_nudge_error" not in h.t3
+    assert h.kinds().count("calculate") == 1 and "calc_nudge_error" not in h.t3
     assert h.t3["calculation_pending_unresolved"] is False and h.t3["calculation_state"] == gate.XL_CALC_DONE
     assert next(x for x in h.log if x[0] == "inspect")[1] < gate.CALC_PENDING_GRACE
+
+
+def test_h01_drain_error_during_pending_fails_closed():
+    h = FakeT3(calc=lambda t: 2, budget=600)
+    h.drain_error = True
+    assert h.run() is False
+    assert h.t3.get("drain_error") and not h.t3.get("calculation_pending_unresolved") and not h.t3["completion_verified"]
+
+
+def test_h01_calculate_error_during_pending_fails_closed():
+    h = FakeT3(calc=lambda t: 2, budget=600)
+    h.calculate_error = True
+    assert h.run() is False
+    assert h.t3.get("calc_nudge_error") and not h.t3.get("calculation_pending_unresolved") and not h.t3["completion_verified"]
+
+
+def test_h02_quiet_interval_starts_after_a_slow_drain():
+    h = FakeT3(calc=lambda t: 2, budget=1200, drain_seconds=130)
+    assert h.run() is True, h.t3
+    drain_end = 130  # the fake clock advances drain_seconds inside the drain
+    inspect_at = next(x for x in h.log if x[0] == "inspect")[1]
+    assert inspect_at - drain_end >= gate.CALC_PENDING_GRACE, inspect_at
+    assert h.t3["pending_quiet_seconds"] >= gate.CALC_PENDING_GRACE
+    assert h.kinds().count("drain") == 1 and h.kinds().count("calculate") == 1  # H04: one nudge, not per probe
+
+
+def test_h03_and_verdict_require_quiet_and_no_late_refresh():
+    def ok(r):
+        r["tests"]["T3_refresh_all"].update(calculation_state=2, calculation_pending_unresolved=True,
+                                            pending_quiet_seconds=121.0, post_snapshot_refreshing=[],
+                                            post_snapshot_probe_errors={})
+    c = _verdict(ok)
+    assert c["T3 final calculation state is xlDone"]["severity"] == "advisory"
+    assert c["T3 no query table refreshing after the final snapshots"]["pass"]
+
+    def short_quiet(r):
+        ok(r); r["tests"]["T3_refresh_all"]["pending_quiet_seconds"] = 3.0
+    assert _verdict(short_quiet)["T3 final calculation state is xlDone"]["severity"] == "hard"
+
+    def late_refresh(r):
+        ok(r); r["tests"]["T3_refresh_all"]["post_snapshot_refreshing"] = ["qry_VulnPOAM"]
+    c = _verdict(late_refresh)
+    assert c["T3 no query table refreshing after the final snapshots"]["severity"] == "hard"
+    assert not c["T3 no query table refreshing after the final snapshots"]["pass"]
 
 
 def test_recalc_wait_marks_progress_for_the_watchdog():

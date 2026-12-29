@@ -913,6 +913,7 @@ def run_refresh_all(wb, excel, order, table, t3, checkpoint, total_budget, heart
         pending_since = None  # a27h
         t3["calculation_pending_unresolved"] = False
         t3["calc_nudges"] = 0
+        t3["calc_pending_drained"] = False
         # Even an initially idle background refresh must pass the async drain barrier. In
         # synchronous mode, only observed asynchronous work requires the barrier.
         while True:
@@ -941,21 +942,35 @@ def run_refresh_all(wb, excel, order, table, t3, checkpoint, total_budget, heart
             else:
                 if (not t3["still_refreshing"] and t3.get("calculation_state") == XL_CALC_PENDING
                         and (not t3["async_drain_required"] or t3["async_drain_completed"])):  # a27h
+                    if not t3["calc_pending_drained"]:
+                        # One tracked drain and one Calculate; both fail closed (H01). Quiet starts after (H02/H04).
+                        t3["drain_calls"] += 1
+                        point("REFRESH_ALL_CALC_PENDING_DRAIN")
+                        try:
+                            excel.CalculateUntilAsyncQueriesDone()
+                        except Exception as exc:
+                            t3["drain_error"] = str(exc)[:300]
+                            raise
+                        point("REFRESH_ALL_CALC_PENDING_CALCULATE")
+                        try:
+                            excel.Calculate()
+                        except Exception as exc:
+                            t3["calc_nudge_error"] = str(exc)[:300]
+                            raise
+                        t3["calc_pending_drained"] = True
+                        t3["calc_nudges"] += 1
+                        pending_since = None
+                        idle = probe("post_pending_drain")
+                        continue
                     if pending_since is None:
                         pending_since = clock()
-                    point("REFRESH_ALL_CALC_PENDING_NUDGE", nudges=t3["calc_nudges"])
-                    try:
-                        if t3["calc_nudges"] == 0:
-                            excel.CalculateUntilAsyncQueriesDone()
-                        excel.Calculate()
-                    except Exception as exc:
-                        t3["calc_nudge_error"] = str(exc)[:300]
-                    t3["calc_nudges"] += 1
+                    t3["pending_quiet_seconds"] = round(clock() - pending_since, 1)
                     if clock() - pending_since >= CALC_PENDING_GRACE:
                         idle = probe("pending_final")
                         if not idle and not t3["still_refreshing"] and t3.get("calculation_state") == XL_CALC_PENDING:
+                            t3["pending_quiet_seconds"] = round(clock() - pending_since, 1)
                             t3["calculation_pending_unresolved"] = True
-                            point("REFRESH_ALL_CALC_PENDING_UNRESOLVED", nudges=t3["calc_nudges"])
+                            point("REFRESH_ALL_CALC_PENDING_UNRESOLVED", quiet=t3["pending_quiet_seconds"])
                             break
                         continue
                 else:
@@ -1173,6 +1188,19 @@ def child(cfg_path):
         recalc(label)
         take_snapshot(wb, label)
         read_summary(wb, label)
+        if label == PHASES[2]:  # a27h (H03): nothing may still be refreshing after the T3 snapshots
+            mark("T3_POST_SNAPSHOT_REFRESH_PROBE")
+            busy, errors = [], {}
+            for q, sheet, tbl in order:
+                try:
+                    if bool(table(wb, sheet, tbl).QueryTable.Refreshing):
+                        busy.append(q)
+                except Exception as exc:
+                    errors[q] = str(exc)[:200]
+            t3rec = report.setdefault("tests", {}).setdefault(PHASES[2], {})
+            t3rec["post_snapshot_refreshing"] = busy
+            t3rec["post_snapshot_probe_errors"] = errors
+            save_report()
 
     def check_connection_only(wb, when):
         state = {}
@@ -1533,10 +1561,16 @@ def verdict(rep, expected, table_budget, total_budget, order=A24_ORDER, retired=
     add("T3 required async drain completed", isinstance(required, bool) and isinstance(completed, bool)
         and (not required or completed) and not t3.get("drain_error"),
         f"required {required}, completed {completed}, error {t3.get('drain_error')}")
+    if "post_snapshot_refreshing" in t3:  # a27h (H03)
+        add("T3 no query table refreshing after the final snapshots",
+            t3.get("post_snapshot_refreshing") == [] and not t3.get("post_snapshot_probe_errors"),
+            json.dumps({k: t3.get(k) for k in ("post_snapshot_refreshing", "post_snapshot_probe_errors")}))
     if (t3.get("calculation_state") == XL_CALC_PENDING and t3.get("calculation_pending_unresolved") is True
-            and t3.get("still_refreshing") == [] and not t3.get("probe_errors")):  # a27h: D9 advisory
+            and t3.get("still_refreshing") == [] and not t3.get("probe_errors")
+            and not t3.get("calc_nudge_error") and not t3.get("drain_error")
+            and (t3.get("pending_quiet_seconds") or 0) >= CALC_PENDING_GRACE):  # a27h: D9 advisory
         advisory("T3 final calculation state is xlDone", False,
-                 f"xlPending after {t3.get('calc_nudges')} nudges with nothing refreshing; error {t3.get('calc_nudge_error')}")
+                 f"xlPending after {t3.get('pending_quiet_seconds')} s of quiet with nothing refreshing (drain and Calculate succeeded)")
     else:
         add("T3 final calculation state is xlDone", t3.get("calculation_state") == XL_CALC_DONE, str(t3.get("calculation_state")))
     if isinstance(t3.get("counts"), dict):

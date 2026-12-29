@@ -9,8 +9,8 @@ waited out the 1,800 s budget and failed.
 
 1. In the T3 completion loop: when no QueryTable or OLEDB connection is refreshing and only the
    calculation state is xlPending, nudge Excel (CalculateUntilAsyncQueriesDone once, then
-   Calculate each probe). If it is still xlPending after CALC_PENDING_GRACE seconds of
-   continuous, repeatedly probed quiet, stop waiting and record calculation_pending_unresolved.
+   one Calculate; both fail the run if they raise). If it is still xlPending after
+   CALC_PENDING_GRACE seconds of quiet measured after they return, stop waiting and record calculation_pending_unresolved.
 2. Verdict (D9: hard = Power Query health): a lone xlPending state with nothing refreshing is
    reported as an advisory with its evidence. Quiet is measured from the last drain or idle
    probe; recalc() marks progress every 30 s so the watchdog never sees a silent wait. Still hard: anything refreshing, probe errors,
@@ -31,7 +31,8 @@ ANCHORS = (
      "        idle = probe(\"initial\")\n"
      "        pending_since = None  # a27h\n"
      "        t3[\"calculation_pending_unresolved\"] = False\n"
-     "        t3[\"calc_nudges\"] = 0\n"),
+     "        t3[\"calc_nudges\"] = 0\n"
+     "        t3[\"calc_pending_drained\"] = False\n"),
     ("            else:\n"
      "                point(\"REFRESH_ALL_WAIT\")\n"
      "                sleep(min(2.0, max(0.0, deadline - clock())))\n"
@@ -39,21 +40,35 @@ ANCHORS = (
      "            else:\n"
      "                if (not t3[\"still_refreshing\"] and t3.get(\"calculation_state\") == XL_CALC_PENDING\n"
      "                        and (not t3[\"async_drain_required\"] or t3[\"async_drain_completed\"])):  # a27h\n"
+     "                    if not t3[\"calc_pending_drained\"]:\n"
+     "                        # One tracked drain and one Calculate; both fail closed (H01). Quiet starts after (H02/H04).\n"
+     "                        t3[\"drain_calls\"] += 1\n"
+     "                        point(\"REFRESH_ALL_CALC_PENDING_DRAIN\")\n"
+     "                        try:\n"
+     "                            excel.CalculateUntilAsyncQueriesDone()\n"
+     "                        except Exception as exc:\n"
+     "                            t3[\"drain_error\"] = str(exc)[:300]\n"
+     "                            raise\n"
+     "                        point(\"REFRESH_ALL_CALC_PENDING_CALCULATE\")\n"
+     "                        try:\n"
+     "                            excel.Calculate()\n"
+     "                        except Exception as exc:\n"
+     "                            t3[\"calc_nudge_error\"] = str(exc)[:300]\n"
+     "                            raise\n"
+     "                        t3[\"calc_pending_drained\"] = True\n"
+     "                        t3[\"calc_nudges\"] += 1\n"
+     "                        pending_since = None\n"
+     "                        idle = probe(\"post_pending_drain\")\n"
+     "                        continue\n"
      "                    if pending_since is None:\n"
      "                        pending_since = clock()\n"
-     "                    point(\"REFRESH_ALL_CALC_PENDING_NUDGE\", nudges=t3[\"calc_nudges\"])\n"
-     "                    try:\n"
-     "                        if t3[\"calc_nudges\"] == 0:\n"
-     "                            excel.CalculateUntilAsyncQueriesDone()\n"
-     "                        excel.Calculate()\n"
-     "                    except Exception as exc:\n"
-     "                        t3[\"calc_nudge_error\"] = str(exc)[:300]\n"
-     "                    t3[\"calc_nudges\"] += 1\n"
+     "                    t3[\"pending_quiet_seconds\"] = round(clock() - pending_since, 1)\n"
      "                    if clock() - pending_since >= CALC_PENDING_GRACE:\n"
      "                        idle = probe(\"pending_final\")\n"
      "                        if not idle and not t3[\"still_refreshing\"] and t3.get(\"calculation_state\") == XL_CALC_PENDING:\n"
+     "                            t3[\"pending_quiet_seconds\"] = round(clock() - pending_since, 1)\n"
      "                            t3[\"calculation_pending_unresolved\"] = True\n"
-     "                            point(\"REFRESH_ALL_CALC_PENDING_UNRESOLVED\", nudges=t3[\"calc_nudges\"])\n"
+     "                            point(\"REFRESH_ALL_CALC_PENDING_UNRESOLVED\", quiet=t3[\"pending_quiet_seconds\"])\n"
      "                            break\n"
      "                        continue\n"
      "                else:\n"
@@ -63,9 +78,11 @@ ANCHORS = (
      "                idle = probe(\"wait\")\n"),
     ("    add(\"T3 final calculation state is xlDone\", t3.get(\"calculation_state\") == XL_CALC_DONE, str(t3.get(\"calculation_state\")))\n",
      "    if (t3.get(\"calculation_state\") == XL_CALC_PENDING and t3.get(\"calculation_pending_unresolved\") is True\n"
-     "            and t3.get(\"still_refreshing\") == [] and not t3.get(\"probe_errors\")):  # a27h: D9 advisory\n"
+     "            and t3.get(\"still_refreshing\") == [] and not t3.get(\"probe_errors\")\n"
+     "            and not t3.get(\"calc_nudge_error\") and not t3.get(\"drain_error\")\n"
+     "            and (t3.get(\"pending_quiet_seconds\") or 0) >= CALC_PENDING_GRACE):  # a27h: D9 advisory\n"
      "        advisory(\"T3 final calculation state is xlDone\", False,\n"
-     "                 f\"xlPending after {t3.get('calc_nudges')} nudges with nothing refreshing; error {t3.get('calc_nudge_error')}\")\n"
+     "                 f\"xlPending after {t3.get('pending_quiet_seconds')} s of quiet with nothing refreshing (drain and Calculate succeeded)\")\n"
      "    else:\n"
      "        add(\"T3 final calculation state is xlDone\", t3.get(\"calculation_state\") == XL_CALC_DONE, str(t3.get(\"calculation_state\")))\n"),
     ("            add(f\"Executive Summary recalculated after {label}\", \"error\" not in got and got.get(\"calculation_state\") == XL_CALC_DONE\n"
@@ -93,6 +110,33 @@ ANCHORS = (
      "                if time.monotonic() >= next_mark:\n"
      "                    mark(\"RECALC_WAIT\", test=label, seconds=round(time.monotonic() - t0))\n"
      "                    next_mark += 30\n"),
+    ("    def check_point(wb, label):\n"
+     "        recalc(label)\n"
+     "        take_snapshot(wb, label)\n"
+     "        read_summary(wb, label)\n",
+     "    def check_point(wb, label):\n"
+     "        recalc(label)\n"
+     "        take_snapshot(wb, label)\n"
+     "        read_summary(wb, label)\n"
+     "        if label == PHASES[2]:  # a27h (H03): nothing may still be refreshing after the T3 snapshots\n"
+     "            mark(\"T3_POST_SNAPSHOT_REFRESH_PROBE\")\n"
+     "            busy, errors = [], {}\n"
+     "            for q, sheet, tbl in order:\n"
+     "                try:\n"
+     "                    if bool(table(wb, sheet, tbl).QueryTable.Refreshing):\n"
+     "                        busy.append(q)\n"
+     "                except Exception as exc:\n"
+     "                    errors[q] = str(exc)[:200]\n"
+     "            t3rec = report.setdefault(\"tests\", {}).setdefault(PHASES[2], {})\n"
+     "            t3rec[\"post_snapshot_refreshing\"] = busy\n"
+     "            t3rec[\"post_snapshot_probe_errors\"] = errors\n"
+     "            save_report()\n"),
+    ("    if (t3.get(\"calculation_state\") == XL_CALC_PENDING and t3.get(\"calculation_pending_unresolved\") is True\n",
+     "    if \"post_snapshot_refreshing\" in t3:  # a27h (H03)\n"
+     "        add(\"T3 no query table refreshing after the final snapshots\",\n"
+     "            t3.get(\"post_snapshot_refreshing\") == [] and not t3.get(\"post_snapshot_probe_errors\"),\n"
+     "            json.dumps({k: t3.get(k) for k in (\"post_snapshot_refreshing\", \"post_snapshot_probe_errors\")}))\n"
+     "    if (t3.get(\"calculation_state\") == XL_CALC_PENDING and t3.get(\"calculation_pending_unresolved\") is True\n"),
 )
 
 
