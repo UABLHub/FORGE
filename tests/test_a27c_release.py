@@ -158,3 +158,11 @@ def test_lo_helper_builds_a_valid_file_url(tmp_path):
     src = (ROOT / "tests" / "es_recalc_helper.py").read_text(encoding="utf-8")
     assert 'file://{profile}' not in src and "as_uri()" in src
     assert (tmp_path / "p").resolve().as_uri().startswith("file:///")
+
+
+def test_sha256sums_order_is_platform_independent():
+    """Windows Path objects sort case-insensitively; the tool must sort by the '/' path string."""
+    from pathlib import PureWindowsPath
+    rels = [rel for _, rel in _sums_tool().entries()]
+    assert rels == sorted(rels)
+    assert sorted(rels, key=PureWindowsPath) != rels  # the data really does order differently on Windows

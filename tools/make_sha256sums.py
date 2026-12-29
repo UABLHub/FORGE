@@ -13,7 +13,9 @@ SUMS = ROOT / "testdata" / "SHA256SUMS"
 
 
 def entries(root=ROOT):
-    files = sorted(p for p in (root / "testdata").rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+    # Sort by the "/" path string: Windows Path objects sort case-insensitively, Linux ones do not.
+    files = sorted((p for p in (root / "testdata").rglob("*") if p.is_file() and p.name != "SHA256SUMS"),
+                   key=lambda p: p.relative_to(root).as_posix())
     return [(hashlib.sha256(p.read_bytes()).hexdigest(), p.relative_to(root).as_posix()) for p in files]
 
 
