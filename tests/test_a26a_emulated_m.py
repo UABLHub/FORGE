@@ -6,6 +6,7 @@ the M bodies, and works in UTF-16 code units as M Text functions do. Encoding de
 codecs standing in for .NET's (UTF-8 and UTF-16 with replacement, Windows-1252 with 0x81/0x8D/0x8F/
 0x90/0x9D passed through as U+0081 etc.): that equivalence is the one assumption the Dev box confirms.
 """
+import csv
 import re
 
 import pytest
@@ -84,15 +85,28 @@ def m_decode(raw, data):
         c3 = " ".join(x for x in re.split("[ \t]", c2) if x)
         return c3.upper() if all(" " <= ch <= "~" for ch in c3) else ""
 
+    assert "A27eHeaderHits(lines)" in raw and "A27eCsvLine(line, s[InQuote])" in raw and "A27eCsvLine(lines{idx}, false)[Cells]" in raw
+    # A27e: physical lines may be the middle of a quoted CSV record. Score only a record-start
+    # line, using real CSV fields rather than splitting commas within a quoted field. csv.reader stands
+    # in for M's CSV lexer; actual M source anchors are asserted in test_a27e_csv_ingest.
+    def fields(line):
+        return next(csv.reader([line]), [])
+
     def hits(line):
-        return len([x for x in dict.fromkeys(cell(c) for c in line.split(",")) if x in probe])
+        return len([x for x in dict.fromkeys(cell(c) for c in fields(line)) if x in probe])
 
     lines = clean[:scan_chars].split("\n")[:scan_lines]
-    hit = [hits(x) for x in lines]
+    starts = set()
+    records = csv.reader((line + "\n" for line in lines))
+    previous = 0
+    for _record in records:
+        starts.add(previous)
+        previous = records.line_num
+    hit = [hits(x) if i in starts else 0 for i, x in enumerate(lines)]
     best = max(hit) if hit else 0
     found = best >= 2
     idx = hit.index(best) if found else 0
-    id_cols = len([x for x in dict.fromkeys(cell(c) for c in lines[idx].split(",")) if x in id_cells]) if found else 0
+    id_cols = len([x for x in dict.fromkeys(cell(c) for c in fields(lines[idx])) if x in id_cells]) if found else 0
     offset = 0 if idx == 0 else sum(len(x) + 1 for x in lines[:idx])
     tokens = [x for x in ("CP1252" if bad else "UTF16LE" if enc == 1200 else "UTF16BE" if enc == 1201 else "",
                           f"HEADERLINE{idx + 1}" if idx > 0 else "", "" if found else "NOHEADER",
@@ -185,7 +199,7 @@ def test_rawsource_stays_firewall_safe_and_decides_per_file(q):
     # Decided per file: the decode runs inside ParseOne, once per file, never inside a row `each`.
     assert raw.index("A26aDecode = (content as binary)") < raw.index("ParseOne =")
     assert "decoded = try A26aDecode(content)" in raw and "each importStatus" in raw
-    assert "Csv.Document(decoded[Value][Text]" in raw and "Encoding=65001" not in raw
+    assert "Csv.Document(prepared[Value][Text]" in raw and "Encoding=65001" not in raw
 
 
 @pytest.mark.parametrize("values", [

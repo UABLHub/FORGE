@@ -98,7 +98,7 @@ def test_gate_result_records_provenance(tmp_path):
     assert p["prod_workbook"] == "" and p["python_reference"] == ""  # static-only: no native artifacts to vouch for
     # a static preview is never accepted by the gate as a Dev candidate
     checks, _ = gate.check_identity(out / "x.xlsx", res, "m.json", None, repo_state={"head": p["candidate_commit"], "dirty": False})
-    assert "build was releasable pending Dev-box gates (no build blockers)" in [c["check"] for c in checks if not c["pass"]]
+    assert "build was releasable pending Dev-box gates (no hard build blockers)" in [c["check"] for c in checks if not c["pass"]]
 
 
 def test_companion_is_deferred_to_the_gate(tmp_path):
@@ -141,7 +141,7 @@ def test_gate_recalculates_before_every_snapshot():
 
 def test_t3_clears_and_plants_a_sentinel_before_refresh_all():
     src = (ROOT / "tools" / "dev_workflow_gate.py").read_text(encoding="utf-8")
-    t3 = src[src.index('t3 = {"bindings_before": bindings(wb)}'):src.index("check_point(wb, PHASES[2])")]
+    t3 = src[src.index('t3 = {"bindings_before": bindings(wb), "sentinel_value": sentinel_value}'):src.index("check_point(wb, PHASES[2])")]
     assert t3.index("clear_tables(wb, sentinel=True)") < t3.index("wb.RefreshAll()") < t3.index('"sentinel_left": sentinels_left(wb)')
     assert '"bindings_after": bindings(wb)' in t3
 

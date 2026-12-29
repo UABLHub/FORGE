@@ -23,14 +23,17 @@ def test_empty_compliance_after_refresh_fails_even_if_prebake_was_empty():
         for s in rep["tests"][label]:
             if s["query"] == "qry_CompliancePOAM":
                 s["rows"] = 0
+        rep["native_health_by_phase"][label]["qry_CompliancePOAM"]["rows"] = 0
     f = failed(rep)
     # Python had 7 rows: the count comparison fails. RC1 also required "non-empty" unconditionally;
     # a27c (ChatGPT M10) keeps that only for fixtures that declare it (test_a27c_gate_verdict).
     # The summary's PQ tracker (7) also disagrees with the gate's own count (0) in both phases.
-    assert f == ["T1_refresh_in_order qry_CompliancePOAM rows equal Python build",
-                 "T2_clear_save_reopen_refresh qry_CompliancePOAM rows equal Python build",
-                 "Executive Summary satisfies the business rules (T1_refresh_in_order)",
-                 "Executive Summary satisfies the business rules (T2_clear_save_reopen_refresh)"]
+    checks = gate.verdict(rep, EXP, 180, 900)
+    hard = [c["check"] for c in gate.hard_failures(checks)]
+    assert hard == ["T1_refresh_in_order qry_CompliancePOAM is nonempty when expected nonempty",
+                    "T2_clear_save_reopen_refresh qry_CompliancePOAM is nonempty when expected nonempty"]
+    assert "T1_refresh_in_order qry_CompliancePOAM rows equal Python build" in f
+    assert "T2_clear_save_reopen_refresh qry_CompliancePOAM rows equal Python build" in f
 
 
 def test_no_python_expectations_fails():

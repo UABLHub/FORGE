@@ -56,17 +56,22 @@ def complete_report(counts=None):
         "identity_checks": [{"check": "synthetic identity (see test_a27c_gate_verdict for the real checks)", "pass": True, "detail": ""}],
         "environment": {"macros": "disabled (prod-like)", "fast_combine_as_built": False, "fast_combine_under_test": False,
                         "fast_combine_after_reopen": False, "list_object_source_types": {q: 3 for q, _, _ in order},
+                        **{f"query_surfaces_{w}": [[s, t] for _, s, t in order] for w in ("as_built", "after_reopen")},
+                        **{f"extra_query_refresh_{w}": [] for w in ("as_built", "after_reopen")},
                         **{f"connection_only_{w}": {q: {"query_exists": True, "table_count": 0, "independent_refresh": []}
                                                     for q, _, _ in gate.CONNECTION_ONLY} for w in ("as_built", "after_reopen")}},
         "errors": [], "expected_source": "x_GATE_RESULT.json", "python_reference": "x_PYTHON_REFERENCE.xlsx",
         "tests": {"T1_refresh_in_order": copy.deepcopy(steps), "T2_clear_save_reopen_refresh": copy.deepcopy(steps),
                   "T2_counts_after_clear": {q: 0 for q, _, _ in order},
                   "T3_refresh_all": {"seconds": 30, "still_refreshing": [], "probe_errors": [], "counts": dict(counts),
-                                     "sentinel_planted": {q: True for q, _, _ in order}, "sentinel_left": [],
+                                     "sentinel_value": gate.SENTINEL + "test-marker", "sentinel_planted": {q: True for q, _, _ in order}, "sentinel_left": [],
                                      "bindings_before": copy.deepcopy(binding), "bindings_after": copy.deepcopy(binding)},
                   "conditional_formatting": {k: {"count": 5, "formulas": ['="High"', '=AND(F2<>"",NOT(OR(F2="High",F2="Low")))']}
                                              for k in CF_KEYS}},
         "cf_expected": list(CF_KEYS),
+        "native_health_by_phase": {p: {q: {"rows": n, "error_cells": 0, "import_errors": 0}
+                                        for q, n in {**counts, "_manual_state": 0}.items()}
+                                   for p in gate.PHASES},
         "parity_mode": "exact_stable_cells",
         "parity_by_phase": {p: copy.deepcopy(parity_ok) for p in gate.PHASES},
         "raw_parity_by_phase": {p: dict(raw_ok) for p in gate.PHASES},
@@ -75,7 +80,7 @@ def complete_report(counts=None):
         "manual_state_by_phase": {p: {"match": True, "excel": [], "python": [], "excel_count": 0, "python_count": 0, "errors": []}
                                   for p in gate.PHASES},
         "exec_summary_expected": {"values": values, "cells": cells},
-        "exec_summary_by_phase": {p: {"calculation_mode": gate.XL_CALC_AUTOMATIC, "calculation_state": gate.XL_CALC_DONE, "seconds": 0.3,
+        "exec_summary_by_phase": {p: {"calculation_mode": gate.XL_CALC_AUTOMATIC, "calculation_state": gate.XL_CALC_DONE, "seconds": 0.3, "read_errors": [], "used_range_error_cells": 0,
                                       "values": {k: (float(x) if isinstance(x, int) else x) for k, x in values.items()}}
                                   for p in gate.PHASES},
     }
