@@ -25,8 +25,10 @@ def test_ingest_empty_folder_and_m_contract(tmp_path):
     g = _load_generator()
     rows, manifest = g.load_source_rows(tmp_path)
     assert not rows and manifest[0]['ImportStatus']=='SKIPPED'
-    q = g.build_pq_queries(tmp_path)['qry_RawSource']
-    assert 'Folder.Files(InputFolder)' in q
+    queries = g.build_pq_queries(tmp_path)
+    q = queries['qry_RawSource']
+    assert 'Folder.Files(pInputFolder)' in q
+    assert queries['pInputFolder'] == f'"{g.m_escape_path(tmp_path)}" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]'
     assert 'Excel.CurrentWorkbook' not in q and 'qry_Parameters' not in q
     assert 'Comparer.Ordinal(SortKey(a),SortKey(b))' in q
     assert 'each _[Len] = len and _[Bin] = bin' in q  # a21: length first, then exact bytes

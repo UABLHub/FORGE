@@ -255,8 +255,11 @@ def m_d3(row_canon, family0, plugin0, cve, sev):
            'unclassified = List.Contains({"Critical","High"}, sev) and noId and not blank,',
            'needsClass = noId and not blank and not unclassified and family0 <> "Unknown",',
            'family = if blank then "Informational" else if unclassified then "Vulnerability" else if needsClass then "Unknown" else family0,',
+           'infoVuln = family="Vulnerability" and sev="Info"',
+           'routeStatus = if infoVuln then "Informational Only"',
+           'expected0 = if infoVuln then "Source Pivot Only"',
            'confidence = if unclassified or needsClass or blank then "Low"',
-           f'routeReason = if blank then "{G.A27B_REASON_BLANK}"', f'else if needsClass then "{G.A27B_REASON_NEEDS_CLASS}"',
+           f'routeReason = if infoVuln then "{G.A27J_INFO_VULN_REASON}"', f'else if blank then "{G.A27B_REASON_BLANK}"', f'else if needsClass then "{G.A27B_REASON_NEEDS_CLASS}"',
            'allTextValues = List.Select(List.Transform(Record.FieldValues(r), each fxSafeText(_)), each _ <> ""),')
     all_text = sum(1 for v in row_canon.values() if m_safe_text(v))
     meta = sum(1 for k in G.A27B_METADATA_COLUMNS if m_safe_text(row_canon.get(k)))
@@ -266,10 +269,11 @@ def m_d3(row_canon, family0, plugin0, cve, sev):
     needs = no_id and not blank and not unclassified and family0 != "Unknown"
     family = "Informational" if blank else "Vulnerability" if unclassified else "Unknown" if needs else family0
     ftype = "Unclassified" if unclassified else family
-    status = "Needs Classification" if family == "Unknown" else "Informational Only" if family == "Informational" else "Routed"
-    expected0 = {"Vulnerability": "Vulnerability POAM", "Application": "Application POAM", "Compliance": "Compliance",
+    info_vuln = family == "Vulnerability" and sev == "Info"
+    status = "Needs Classification" if family == "Unknown" else "Informational Only" if info_vuln or family == "Informational" else "Routed"
+    expected0 = "Source Pivot Only" if info_vuln else {"Vulnerability": "Vulnerability POAM", "Application": "Application POAM", "Compliance": "Compliance",
                  "Unknown": "Needs Classification"}.get(family, "Source Pivot Only")
-    reason = (G.A27B_REASON_BLANK if blank else "Critical/High finding with no Plugin ID or CVE: Vulnerability POAM, unclassified (D3)"
+    reason = (G.A27J_INFO_VULN_REASON if info_vuln else G.A27B_REASON_BLANK if blank else "Critical/High finding with no Plugin ID or CVE: Vulnerability POAM, unclassified (D3)"
               if unclassified else G.A27B_REASON_NEEDS_CLASS if needs else None)
     return family, ftype, status, expected0, reason
 
@@ -311,7 +315,9 @@ def test_d3_decision_table_same_in_both_lanes():
         if family != "Compliance":
             assert n["ExpectedRoute"] == expected0, raw
         if reason:
-            assert n["RouteReason"] == reason and n["RouteConfidence"] == "Low", raw
+            assert n["RouteReason"] == reason, raw
+            if reason != G.A27J_INFO_VULN_REASON:
+                assert n["RouteConfidence"] == "Low", raw
 
 
 # --------------------------------------------------------------------------- split join / Baseline caps (R2 M2, M06, m2)
