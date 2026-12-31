@@ -26,6 +26,17 @@ def replay(target):
 def test_a27g_exact_replay_and_second_run_refused(tmp_path, newline):
     p = load_patch()
     patched = (ROOT / p.TARGET).read_text(encoding="utf-8").replace("\r\n", "\n")
+    a28 = ROOT / "tools" / "patches" / "a28a_global_claims_evidence.py"
+    if a28.exists():
+        spec = importlib.util.spec_from_file_location("a28a_patch", a28)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        before, after, anchors = mod.PATCHES[p.TARGET]
+        assert p.digest(patched) == after
+        for old_text, new_text in reversed(anchors):
+            assert patched.count(new_text) == 1
+            patched = patched.replace(new_text, old_text, 1)
+        assert p.digest(patched) == before
     later = ROOT / "tools" / "patches" / "a27h_calc_pending.py"
     if p.digest(patched) != p.AFTER_SHA256 and later.exists():
         # A27H is applied on top of A27G: undo its anchors to recover the exact A27G output.

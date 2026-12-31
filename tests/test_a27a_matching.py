@@ -49,16 +49,19 @@ def m_lane(src, manual, seed=()):
     assignment, matcher, overlay, Baseline matcher and closure check."""
     pre = G._a27a_core(src, list(seed), [], TODAY, 35)[0]
     ms = EM.manual_state(manual, G.MANUAL_STATE_HEADERS)
-    out = {}
+    targets = {}
+    claims = {}
     for sheet, prefix, uc in G.A27A_KINDS:
         rows = [dict({k: v for k, v in r.items() if k not in ("POAM ID", "StableIdentity", "_DupId") + HIDDEN},
                      Flags=_strip_dup(r.get("Flags"))) for r in pre[sheet]]
-        rows = EM.assign_ids(rows, prefix, uc, G.A27A_DUP_FLAG)
-        out[sheet] = EM.overlay(rows, EM.resolve(rows, ms, prefix))
+        targets[prefix] = EM.assign_ids(rows, prefix, uc, G.A27A_DUP_FLAG)
+        claims[prefix] = EM.resolve(targets[prefix], ms, prefix)
     cur_keys = {G._a27a_base_key(r) for r in src if r.get("ExpectedRoute") == "Compliance Baseline"}
     base = [dict(r, _BaselineKey=G._a27a_base_key(r), _HasCurrent=G._a27a_base_key(r) in cur_keys) for r in pre["Compliance Baseline"]]
-    matches = EM.resolve_baseline(base, ms, EM.open_checks(src))
-    out["Compliance Baseline"] = EM.baseline_closure(base, matches, TODAY, G.parse_date)
+    claims["BASE"] = EM.resolve_baseline(base, ms, EM.open_checks(src))
+    matches = EM.collect(claims)
+    out = {sheet: EM.overlay(targets[prefix], matches[prefix]) for sheet, prefix, _uc in G.A27A_KINDS}
+    out["Compliance Baseline"] = EM.baseline_closure(base, matches["BASE"], TODAY, G.parse_date)
     return out
 
 

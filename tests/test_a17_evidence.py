@@ -21,6 +21,7 @@ def test_evidence_key_m_contract():
     key = q['fxMakeEvidenceVariantKey']
     assert 'Text.Start' not in key
     assert 'Text.ToBinary(_, TextEncoding.Utf8, false)' in key
-    assert 'Text.Combine(encoded, ".")' in key
+    assert 'full = "EV1." & Text.Combine(encoded,".")' in key
+    assert 'if Text.Length(full)<=32767 then full else "EV2." & fxA28Digest(full)' in key
     assert 'parts = {fxSafeText(family), fxSafeText(plugin), fxSafeText(cve), fxSafeText(control), fxSafeText(hostIp), normalized}' in key
     assert 'fxMakeEvidenceVariantKey(family,plugin,cve,control,hostip,output)' in q['qry_NormalizedSource']

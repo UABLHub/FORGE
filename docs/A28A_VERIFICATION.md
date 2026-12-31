@@ -1,0 +1,21 @@
+# A28A — release-review slice, not a prod candidate
+
+Base: e6f80e05027696ced544c86b8851a32bd605abd5 (native Dev PASS A27F/G/H). Track-a/rc87-hardening stays frozen. Do not merge until Steven's prod test, Claude's replay and Gemini/independent review; later production fixes are a separate branch.
+
+## Behavior
+- Manual State decisions are raw claims against all four lifecycle targets (three POAMs and the Compliance Baseline). No overlay until conflicts are resolved globally. A target is route + row key, not the ID alone. More than one actionable target or claimant, or any explicit contradiction, blocks all implicated applies. Informational seen-only diagnostics do not veto a valid apply. Baseline closure scope itself is unchanged (B03 remains undecided).
+- POAM grouping and stable evidence identity use complete normalized evidence. Ordinary old unambiguous short identities are unchanged. Keys with reserved delimiters or marker prefixes, evidence at the old ambiguous 498–500 UTF-16-unit boundary (the old surrogate-safe prefix could end in a trimmed space), and missing-plugin NOREF identities have explicit versioned forms. Reversible UTF-8 Base64 is used within size bounds; longer components use three 40-bit polynomial residues over the full UTF-16LE payload and its byte count. These are deterministic non-cryptographic hashes, not a security boundary. The fixed Crockford ID is still never trusted alone.
+- An EV1 evidence variant that exceeds an Excel cell becomes EV2 over the complete EV1 payload. No 500-character prefix truncation is used for key identity, and display-text capping remains separate.
+- Old capped, delimiter-ambiguous or NOREF identity data cannot silently follow a different finding. Recapture current POAM ID, StableIdentity and POAMRowKey only after confirming the actual finding/evidence; resolve any Conflict – not applied with the operator. Keep an archival copy of old Manual State. Do not bulk rewrite by ID.
+- A Raw Source diagnostic placeholder remains visible, but cannot satisfy the required source data count. Actual Python imports determine the build's no_source_rows blocker; the independent native snapshot hard check also requires positive genuine imported data. D9 Python-vs-PQ comparisons remain advisory.
+
+## Native timing gate (not executed in Linux)
+Exactly six loaded outputs remain: Raw Source, Needs Classification, Vulnerability POAM, Compliance POAM, Application POAM, Compliance Baseline. New helper functions are connection-only; no query reads another query's loaded worksheet. Privacy remains on and the prod artifact remains macro-free by existing checks.
+
+A/B on the **same Dev box, same Excel build and privacy settings**, clean clone/worktree, same input and date. Measure base and A28A using the normal runner (and separate review checkout), keeping the A27F artifact untouched. First mirror and A25 edge with empty Manual State, then synthetic nonempty Manual State cases (valid single claim, competing claims across routes, same-check contradictory evidence variants, 499/500/40k evidence, marker literals). Compare T1/T2 table times and T3 RefreshAll, row counts and exact parity advisories. The nonempty branch now evaluates all four aggregates for each lifecycle load, though normalized source and aggregate buffers are retained and other targets are lazily bypassed for empty Manual State. This is a performance risk, not a speed improvement. Do not merge if native health regresses or the timing is unacceptable. No native results are claimed here.
+
+## Known limitations
+- The prior normalized/raw M implementations already contain Table.ToRecords/FromRecords; this slice does not introduce further uses or rewrite these (A25E rollback). Do not infer the old anti-pattern has been removed.
+- Polynomial digest collisions are possible in principle; for short and medium normalized evidence the token is reversible. POAM ID alone is not proof of identity; key-schema migration is fail-closed.
+- Very large numbers of same-target manual claims can exceed the Excel cell limit for diagnostic note text (pre-existing); no overlay is applied, but later visible status tokens may be truncated. Follow-up stress/diagnostic design is needed.
+- Neither Linux M emulation nor balanced-delimiter/static query checks prove native Mashup behavior, privacy partitioning, or timing.

@@ -365,8 +365,11 @@ def test_manual_state_upgrade_unique_exact_ambiguous_and_hostless():
     q = g.build_pq_queries(Path("."))
     assert "hasExact" in q["fxResolveManualMatches"] and "HostSig" in q["fxResolveManualMatches"]
     for name in ("qry_CompliancePOAM","qry_VulnerabilityPOAM","qry_ApplicationPOAM"):
-        assert "fxResolveManualMatches" in q[name] and "fxOverlayManualState" in q[name]
+        assert "fxA28ResolveGlobalClaims" in q[name] and "fxOverlayManualState" in q[name]
+    assert "fxResolveManualMatches" in q["fxA28ResolveGlobalClaims"]
+    assert "fxResolveBaselineMatches" in q["fxA28ResolveGlobalClaims"]
     assert not g._m_balance_errors(q["fxResolveManualMatches"])
+    assert not g._m_balance_errors(q["fxA28ResolveGlobalClaims"])
 
 
 def test_manual_state_upgrade_in_static_prebake(tmp_path):
@@ -463,7 +466,7 @@ def test_seeded_baseline_prefers_current_raw_cross_reference():
     now = dict(shared, **{"Cross Reference": "CCI|current"})
     assert g.merge_baseline_rows([old],[now])[0]["Cross Reference"] == "CCI|current"
     assert g.merge_baseline_rows([old],[dict(now, **{"Cross Reference": ""})])[0]["Cross Reference"] == "CCI|old"
-    q = g.build_pq_queries(Path("."))["qry_ComplianceBaseline"]
+    q = g.build_pq_queries(Path("."))["fxA28BaselineTargets"]
     assert 'CrossReferenceEvidence = (t as table)' in q
     assert '{"Cross Reference", each CrossReferenceEvidence(_), type text}' in q
     assert '{"CAT Source Value", each BestCATValue(_), type text}' in q

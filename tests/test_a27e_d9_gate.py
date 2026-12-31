@@ -33,6 +33,8 @@ def assert_advisory(rep, name, expected=EXP):
 
 def set_count(rep, phase, query, n):
     rep["native_health_by_phase"][phase][query]["rows"] = n
+    if query == "qry_RawSource":
+        rep["native_health_by_phase"][phase][query]["source_data_rows"] = n
     if phase == P3:
         rep["tests"][P3]["counts"][query] = n
     else:
@@ -134,7 +136,7 @@ def test_native_error_health_is_independent_of_textual_output():
         ["Imported", "#N/A"], ["Imported", gate.com_cell_value(-2146826246)], ["ERROR", "CSV failure"],
     ]}
     got = gate.native_snapshot_health(raw, "qry_RawSource")
-    assert got == {"rows": 3, "error_cells": 1, "import_errors": 1}
+    assert got == {"rows": 3, "error_cells": 1, "import_errors": 1, "source_data_rows": 2}
     assert "error" in gate.native_snapshot_health({"header": ["Plugin Text"], "rows": [["x"]]}, "qry_RawSource")
     assert "error" in gate.native_snapshot_health({"header": ["MatchStatus"], "rows": [["Matched", "wrong width"]]}, "_manual_state")
     assert "error" in gate.native_snapshot_health({"header": ["Flag", "Flag"], "rows": []}, Q)

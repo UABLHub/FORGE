@@ -72,13 +72,15 @@ def complete_report(counts=None):
                   "conditional_formatting": {k: {"count": 5, "formulas": ['="High"', '=AND(F2<>"",NOT(OR(F2="High",F2="Low")))']}
                                              for k in CF_KEYS}},
         "cf_expected": list(CF_KEYS),
-        "native_health_by_phase": {p: {q: {"rows": n, "error_cells": 0, "import_errors": 0}
+        "native_health_by_phase": {p: {q: {"rows": n, "error_cells": 0, "import_errors": 0,
+                                          **({"source_data_rows": n} if q == "qry_RawSource" else {})}
                                         for q, n in {**counts, "_manual_state": 0}.items()}
                                    for p in gate.PHASES},
         "parity_mode": "exact_stable_cells",
         "parity_by_phase": {p: copy.deepcopy(parity_ok) for p in gate.PHASES},
         "raw_parity_by_phase": {p: dict(raw_ok) for p in gate.PHASES},
-        "build_input_safety": {"import_errors": [], "zero_source_rows": False, "input_files": 3},
+        "build_input_safety": {"import_errors": [], "zero_source_rows": False, "input_files": 3,
+                               "source_data_rows": counts["qry_RawSource"]},
         "manual_state_expected": [],
         "manual_state_by_phase": {p: {"match": True, "excel": [], "python": [], "excel_count": 0, "python_count": 0, "errors": []}
                                   for p in gate.PHASES},

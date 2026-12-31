@@ -163,9 +163,9 @@ def test_m_assigns_ids_once_and_buffers():
     buffered in every POAM query."""
     assert "Hashed = Table.Buffer(WithId)" in Q["fxAssignPOAMIds"]
     assert "Resolve7" not in Q["fxAssignPOAMIds"] and "_IdC3" not in Q["fxAssignPOAMIds"]
-    assert 'RenamedCarry = Table.Buffer(fxAssignPOAMIds(RenamedCarryNoId, "VUL", false))' in Q["qry_VulnerabilityPOAM"]
-    assert 'Grouped = Table.Buffer(fxAssignPOAMIds(GroupedNoId, "COMP", true))' in Q["qry_CompliancePOAM"]
-    assert 'Grouped = Table.Buffer(fxAssignPOAMIds(GroupedNoId, "APP", false))' in Q["qry_ApplicationPOAM"]
+    assert 'RenamedCarry = Table.Buffer(fxAssignPOAMIds(RenamedCarryNoId, "VUL", false))' in Q["fxA28VulnerabilityTargets"]
+    assert 'Grouped = Table.Buffer(fxAssignPOAMIds(GroupedNoId, "COMP", true))' in Q["fxA28ComplianceTargets"]
+    assert 'Grouped = Table.Buffer(fxAssignPOAMIds(GroupedNoId, "APP", false))' in Q["fxA28ApplicationTargets"]
     assert "Character.ToNumber" not in Q["fxPOAMIdCode"]
 
 
@@ -178,7 +178,8 @@ def test_unclassified_rows_without_plugin_id_use_their_title():
     rows = lifecycle(G.normalize_rows([u("Critical", "Unidentified critical | A", "h1"), u("High", "Unidentified high", "h2")], {}, {}))["Vulnerability POAM"]
     assert len(rows) == 2 and len({r["POAM ID"] for r in rows}) == 2
     assert all(ID_RE.match(r["POAM ID"]) and r["POAM ID"].startswith("VUL-NOREF-") and not r["_DupId"] for r in rows)
-    assert {r["StableIdentity"].split("|")[1] for r in rows} == {"NOREF:Unidentified critical / A", "NOREF:Unidentified high"}
+    assert all(r["StableIdentity"].startswith("SI2:Vulnerability|NOREF:") for r in rows)
+    assert {EM.uncomponent(r["StableIdentity"].split("|")[1][len("NOREF:"):]) for r in rows} == {"Unidentified critical | A", "Unidentified high"}
     em = EM.assign_ids(_pre_id(rows), "VUL", False, G.A27A_DUP_FLAG)
     assert [r["POAM ID"] for r in em] == [r["POAM ID"] for r in rows]
     same = lifecycle(G.normalize_rows([u("Critical", "Same", "h1"), u("High", "Same", "h2")], {}, {}))["Vulnerability POAM"]
