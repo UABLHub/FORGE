@@ -320,10 +320,106 @@ def sla_status(due: Any, status: str) -> str:
         return 'Near Due'
     return 'On Track'
 
+# a28a: versioned, bounded identity components. No legacy capped evidence is identity proof.
+_A28_TOKEN = '~A28~'
+_A28_HASH_MODS = (1099511627689, 1099511627609, 1099511627581)
+_A28_HASH_BASES = (8191, 8179, 8167)
+
+
+def _a28_digest(value: str) -> str:
+    """Three independent 40-bit polynomial residues over the complete UTF-16LE byte stream.
+    Every intermediate fits exactly in the M engine's integer precision (<2**53).
+    Not a cryptographic hash; POAM ID is never accepted alone."""
+    b = value.encode('utf-16-le', 'surrogatepass')
+    hs = []
+    for base, mod in zip(_A28_HASH_BASES, _A28_HASH_MODS):
+        h = 0
+        for x in b:
+            h = (h * base + x) % mod
+        hs.append(f'{h:010X}')
+    return str(len(b)) + ':' + ''.join(hs)
+
+
+def _a28_component(value: Any, limit: int = 1024, evidence: bool = False) -> str:
+    s = safe_text(value)
+    units = _a26a_u16len(s)
+    if units > limit:
+        return _A28_TOKEN + 'H' + _a28_digest(s)
+    if '|' in s or s.startswith(_A28_TOKEN) or s.startswith('NOREF:') or (evidence and units >= 498):
+        return _A28_TOKEN + 'B' + base64.b64encode(s.encode('utf-8')).decode('ascii')
+    return s
+
+
+def _a28_uncomponent(s: str) -> str:
+    if s.startswith(_A28_TOKEN + 'B'):
+        try:
+            return base64.b64decode(s[len(_A28_TOKEN)+1:], validate=True).decode('utf-8')
+        except (ValueError, UnicodeError):
+            return ''
+    return '' if s.startswith(_A28_TOKEN + 'H') else s
+
+
+def _a28_fk(parts: List[str]) -> str:
+    encoded = [_a28_component(x) for x in parts]
+    return ('FK2:' if encoded != parts else '') + '|'.join(encoded)
+
+
+def _a28_fk_parts(key: str) -> List[str]:
+    return (key[4:] if key.startswith('FK2:') else key).split('|')
+
+
+def _a28_family(key: str) -> str:
+    return _a28_fk_parts(key)[0]
+
+
+def _a28_poam_key(fk: str, evidence: str) -> str:
+    return ('PK2:' if fk.startswith('FK2:') or evidence.startswith(_A28_TOKEN) else '') + fk + '|POAM|' + evidence
+
+
+def _a28_poam_parts(key: str) -> Tuple[str, str]:
+    k = key[4:] if key.startswith('PK2:') else key
+    fk, sep, output = k.rpartition('|POAM|')
+    return (fk, output) if sep else (k, '')
+
+
+def _a28_identity(family: str, plugin: str, control: str, evidence: str, title_component: str = '') -> str:
+    # The NOREF namespace must not collide with a literal scanner ID.
+    if plugin:
+        p = _a28_component(plugin)
+    else:
+        p = 'NOREF:' + title_component
+    c = _a28_component(control)
+    version = not plugin or p.startswith(_A28_TOKEN) or c.startswith(_A28_TOKEN) or evidence.startswith(_A28_TOKEN) or (not plugin and title_component.startswith(_A28_TOKEN))
+    return ('SI2:' if version else '') + '|'.join((family, p, c, evidence))
+
+
+def _a28_sid_parts(sid: str) -> List[str]:
+    return (sid[4:] if sid.startswith('SI2:') else sid).split('|')
+
+
+def _a28_ck(family: str, plugin: str, control: str) -> str:
+    return '|'.join((family, _a28_component(plugin), _a28_component(control)))
+
+
+def _a28_legacy_ambiguous(key: str, sid: str) -> bool:
+    # Old 499/500-unit suffixes may be truncated, then lose one terminal collapsed space
+    # during legacy cell trim (minimum visible 498); old unescaped delimiters are not proof.
+    # A valid stored SI2 is not legacy migration, but does NOT authenticate a
+    # separately supplied unversioned key. Check that key independently.
+    if sid and not sid.startswith('SI2:'):
+        p = sid.split('|')
+        if len(p) != 4 or p[1].startswith('NOREF:') or any(x.startswith(_A28_TOKEN) for x in p) or _a26a_u16len(p[-1]) >= 498:
+            return True
+    if key and not key.startswith(('PK2:', 'FK2:')):
+        fk, output = _a28_poam_parts(key)
+        if len(fk.split('|')) != 5 or '|' in output or any(x.startswith(_A28_TOKEN) for x in fk.split('|') + [output]) or _a26a_u16len(output) >= 498:
+            return True
+    return False
+
+
 def norm_output(s: str) -> str:
-    # a26b: the 29 whitespace characters collapse to one space (a25g); cut at 500 UTF-16 units without
-    # splitting a surrogate pair (M Text.Start); ASCII-only upper case, culture-free and identical in M.
-    return _a26b_ascii_upper(_a26b_cut_units(_a26b_collapse_ws(safe_text(s)), 500))
+    # a28a: normalize ALL evidence first; lossless short/medium components, bounded full digest above 4096 units.
+    return _a28_component(_a26b_ascii_upper(_a26b_collapse_ws(safe_text(s))), 4096, True)
 DB_MARKERS = ['DATABASE', 'DBMS', 'DB SCAN', 'SQL SERVER', 'MSSQL', 'ORACLE', 'MYSQL', 'POSTGRES', 'POSTGRESQL', 'MARIADB', 'MONGODB', 'DB2', 'SYBASE', 'REDIS', 'CASSANDRA', 'ELASTICSEARCH', 'RDS', 'AURORA', 'DYNAMODB', 'NEPTUNE', 'REDSHIFT', 'SQL INSTANCE', 'DATABASE INSTANCE']
 
 def detect_db_engine(text: str) -> str:
@@ -387,7 +483,8 @@ def evidence_key(row: Dict[str, Any]) -> str:
     output = re.sub(r'[ \t\r\n\v\f]+', ' ', safe_text(row.get('Plugin Output'))).strip(' ')
     output = output.translate(str.maketrans('abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'))
     parts = [safe_text(row.get(k)) for k in ('SourceFamily', 'Plugin ID', 'CVE', 'Control Reference', 'Host (IP)')] + [output]
-    return 'EV1.' + '.'.join(base64.b64encode(v.encode('utf-8')).decode('ascii') for v in parts)
+    encoded = 'EV1.' + '.'.join(base64.b64encode(v.encode('utf-8')).decode('ascii') for v in parts)
+    return encoded if len(encoded) <= XL_CELL_LIMIT else 'EV2.' + _a28_digest(encoded)
 
 def stack_manual_text(previous_stack: str, new_entry: str, operator_name: str='Operator') -> str:
     previous_stack = safe_text(previous_stack)
@@ -2602,7 +2699,7 @@ def _normalize_rows_mature_base(raw_rows: List[Dict[str, Any]], manual: Dict[str
             title = (row.get('Compliance Title') or row.get('Synopsis') or '')[:180]
             row['FindingKey'] = '|'.join([safe_text(row.get('SourceFamily')), safe_text(row.get('Plugin ID')), safe_text(reference), (safe_text(row.get('Severity')) if row.get('SourceFamily') != 'Compliance' else ''), safe_text(title)])
             row['EvidenceVariantKey'] = evidence_key(row)
-            row['POAMRowKey'] = row['FindingKey'] + '|POAM|' + norm_output(row.get('Plugin Output', ''))
+            row['POAMRowKey'] = _a28_poam_key(row['FindingKey'], norm_output(row.get('Plugin Output', '')))
     return rows
 
 def _build_pq_queries_mature_base(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
@@ -3253,9 +3350,9 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
         else:
             reference = cve or control or row.get('Plugin ID', '')
         title = _a26b_cut_units(safe_text(row.get('Compliance Title') or row.get('Synopsis') or ''), 180)  # a26b: M Text.Start units
-        row['FindingKey'] = '|'.join([safe_text(row.get('SourceFamily')), safe_text(row.get('Plugin ID')), safe_text(reference), (safe_text(sev) if row.get('SourceFamily') != 'Compliance' else ''), safe_text(title)])
+        row['FindingKey'] = _a28_fk([safe_text(row.get('SourceFamily')), safe_text(row.get('Plugin ID')), safe_text(reference), (safe_text(sev) if row.get('SourceFamily') != 'Compliance' else ''), safe_text(title)])
         row['EvidenceVariantKey'] = evidence_key(row)
-        row['POAMRowKey'] = row['FindingKey'] + '|POAM|' + norm_output(row.get('Plugin Output', ''))
+        row['POAMRowKey'] = _a28_poam_key(row['FindingKey'], norm_output(row.get('Plugin Output', '')))
         flags: List[str] = []
         if row.get('Scanner Result Validation') == 'CONFLICT':
             flags.append('Scanner Result/severity conflict (routing unchanged)')
@@ -3498,10 +3595,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A27F'
-BUILD_NAME = 'FORGE Lite V25.1 A27F - RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
+VERSION = 'V25.1 LITE A28A'
+BUILD_NAME = 'FORGE Lite V25.1 A28A - global fail-closed Manual State and full evidence identity; summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A27F'
+DISPLAY_VERSION = 'V25.1 A28A'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline', 'Needs Classification']  # a26b (D3): Needs Classification is visible
 HIDDEN_SHEETS = ['Executive Summary Source', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -5658,14 +5755,17 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
             _mixed.append(_qn)
     checks["no_query_mixes_sources_and_query_references"] = not _mixed
     checks["queries_mixing_sources_and_references"] = _mixed
-    checks["compliance_poam_empty_manual_fastpath"] = "HasManual = Table.RowCount(ManualDistinct0) > 0" in comp_q and "if not HasManual then Grouped" in comp_q
+    checks["compliance_poam_empty_manual_fastpath"] = ("HasManual = Table.RowCount(ManualDistinct0) > 0" in comp_q and "if not HasManual then Grouped" in comp_q
+        and "GlobalClaims = if Table.IsEmpty(ActiveManual) then fxA28EmptyMatches() else" in comp_q)
     checks["compliance_poam_manualstate_buffered_when_present"] = "Table.Buffer(ManualDistinct0)" in comp_q
     checks["manual_state_exact_or_unambiguous_host_match"] = (
-        all("fxResolveManualMatches" in q.get(n, "") for n in ("qry_CompliancePOAM","qry_ApplicationPOAM","qry_VulnerabilityPOAM"))
+        all("fxA28ResolveGlobalClaims" in q.get(n, "") for n in ("qry_CompliancePOAM","qry_ApplicationPOAM","qry_VulnerabilityPOAM"))
+        and "fxResolveManualMatches" in q.get("fxA28ResolveGlobalClaims", "")
         and "hasExact" in q.get("fxResolveManualMatches", "")
         and "HostSig" in q.get("fxResolveManualMatches", "")
         and "Host (IP)" in MANUAL_STATE_HEADERS)
-    checks["compliance_poam_narrow_before_group"] = "Filtered = Table.SelectColumns(Filtered0" in comp_q and "Grouped0 = Table.Group(Filtered" in comp_q
+    comp_targets = q.get("fxA28ComplianceTargets", "")
+    checks["compliance_poam_narrow_before_group"] = "Filtered = Table.SelectColumns(Filtered0" in comp_targets and "Grouped0 = Table.Group(Filtered" in comp_targets
     checks["clear_preserves_query_table_bodies"] = "If lo.SourceType = 3 Then" in vba and "lo.DataBodyRange.ClearContents" in vba
     checks["info_compliance_is_passed"] = 'sev="Low" or sev="Info" then "Passed"' in q.get("qry_NormalizedSource", "") and compliance_result_from_severity("Info") == "Passed"
     checks["cross_reference_column_named"] = all(all(col in q.get(name, "") for col in ("Cross Reference", "CAT Source Field", "CAT Source Value")) for name in ("qry_NormalizedSource", "qry_CompliancePOAM", "qry_ComplianceBaseline", "qry_BaselineSeed"))
@@ -5694,8 +5794,8 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["a26b_severity_tenable_0_4"] = [normalize_severity(x) for x in ("0", "1", "2", "3", "4", "None", "5")] == ["Info", "Low", "Medium", "High", "Critical", "Info", "Unknown"] and 'else if s = "4" then "Critical"' in q.get("fxNormalizeSeverity", "")
     checks["a26b_provenance_never_reads_source_path"] = '"SourcePath"' not in q.get("fxDetectProvenance", "") and "'SourcePath'" not in inspect.getsource(_lite_v25_detect_provenance)
     checks["a26b_control_grammar_both_lanes"] = _v25_extract_control("Microsoft SQL Server 2016-based") == "" and "fxControlFromText" in q.get("fxParseControlReference", "")
-    checks["a26b_key_upper_ascii_only"] = norm_output("stra\u00dfe") == "STRA\u00dfE" and "fxAsciiUpper(cut)" in q.get("fxNormOutput", "")
-    checks["a26b_baseline_hosts_union"] = 'fxSplitJoin(_,"Host (IP)")' in q.get("qry_ComplianceBaseline", "")
+    checks["a26b_key_upper_ascii_only"] = norm_output("stra\u00dfe") == "STRA\u00dfE" and "fxA28Component(fxAsciiUpper(collapsed),4096,true)" in q.get("fxNormOutput", "")
+    checks["a26b_baseline_hosts_union"] = 'fxSplitJoin(_,"Host (IP)")' in q.get("fxA28BaselineTargets", "")
     checks["cf_fallback_passes_operator"] = "Add(Type=2, Operator=3, Formula1=fb_formula)" in _vis_src
     checks["pq_list_joins_sorted_like_python"] = all(
         "List.Sort(" in q.get(n, "") and "Comparer.Ordinal" in q.get(n, "")
@@ -6763,8 +6863,12 @@ def poam_stable_identity(row: Dict[str, Any], use_control: bool = False) -> str:
     StableIdentity column fxAssignPOAMIds writes."""
     fk = safe_text(row.get('FindingKey'))
     control = safe_text(row.get('Control Reference')) if use_control else ''
-    return '|'.join([fk.split('|', 1)[0], _a27a_plugin_slot(safe_text(row.get('Plugin ID')), fk), control,
-                     norm_output(row.get('Plugin Output', ''))])
+    pk = safe_text(row.get('POAMRowKey'))
+    _fk, ev = _a28_poam_parts(pk)
+    if '|POAM|' not in pk:
+        ev = norm_output(row.get('Plugin Output', ''))
+    parts = _a28_fk_parts(fk)
+    return _a28_identity(parts[0], safe_text(row.get('Plugin ID')), control, ev, parts[4] if len(parts) > 4 else '')
 
 
 def _a27a_ref_source(r: Dict[str, Any], use_control: bool) -> Any:
@@ -6880,33 +6984,36 @@ def _a27a_ref(v: Any) -> str:
 
 
 def _a27a_key_identity(key: str, use_control: bool) -> str:
-    """The stable identity a POAMRowKey implies (FindingKey|POAM|norm_output): family|plugin|control|output.
-    Lets rc87-era rows (keys only) follow their finding through severity, CVE and title changes."""
-    pos = key.rfind('|POAM|')
-    if pos < 0:
+    fk, ev = _a28_poam_parts(key)
+    if '|POAM|' not in key or _a28_legacy_ambiguous(key, ''):
         return ''
-    segs = key[:pos].split('|')
-    plug = segs[1] if len(segs) > 1 else ''
-    ref = segs[2] if len(segs) > 2 else ''
-    ctl = ref if (use_control and ref != plug) else ''
-    return '|'.join([segs[0], plug if plug else 'NOREF:' + '/'.join(segs[4:]), ctl, key[pos + 6:]])
+    p = _a28_fk_parts(fk)
+    if len(p) != 5:
+        return ''
+    plug, ref = p[1:3]
+    ctl = ref if use_control and ref != plug else ''
+    slot = plug or 'NOREF:' + p[4]
+    # Components already encoded in the key; do not encode again.
+    version = not plug or any(x.startswith(_A28_TOKEN) for x in (plug, ctl, ev)) or (not plug and p[4].startswith(_A28_TOKEN))
+    return ('SI2:' if version else '') + '|'.join((p[0], slot, ctl, ev))
 
 
 def _a27a_sid_ref(sid: str, use_control: bool) -> str:
-    segs = sid.split('|')
+    segs = _a28_sid_parts(sid)
     plug = segs[1] if len(segs) > 1 else ''
     ctl = segs[2] if len(segs) > 2 else ''
-    return _a27a_ref(ctl if use_control and ctl else plug)
+    return _a27a_ref(_a28_uncomponent(ctl if use_control and ctl else plug))
 
 
 def _a27a_key_ref(key: str, use_control: bool) -> str:
-    segs = key.split('|')
+    fk, _ = _a28_poam_parts(key)
+    segs = _a28_fk_parts(fk)
     if len(segs) < 2:
         return ''
     plug = segs[1]
     ref = segs[2] if len(segs) > 2 else ''
     ctl = ref if ref != plug else ''
-    return _a27a_ref(ctl if use_control and ctl else plug)
+    return _a27a_ref(_a28_uncomponent(ctl if use_control and ctl else plug))
 
 
 def _a27a_id_ref(pid: str, kind: str) -> str:
@@ -6917,18 +7024,39 @@ def _a27a_id_ref(pid: str, kind: str) -> str:
 
 
 def _a27a_check_key_from_sid(sid: str) -> str:
-    return '|'.join((sid.split('|') + ['', '', ''])[:3])
+    return '|'.join((_a28_sid_parts(sid) + ['', '', ''])[:3])
 
 
 def _a27a_check_key_from_key(key: str) -> str:
-    segs = key.split('|')
+    fk, _ = _a28_poam_parts(key)
+    segs = _a28_fk_parts(fk)
     if len(segs) < 3:
         return ''
     return '|'.join([segs[0], segs[1], segs[2] if segs[2] != segs[1] else ''])
 
 
+def _a28_explicit_key_claim(key: str, sid: str) -> Tuple[str, str]:
+    """Return the explicit historical check and old identity, not the current passing output.
+    In Compliance a FindingKey reference equal to Plugin ID is ambiguous: it may be
+    fallback or a real control equal to Plugin ID. An agreeing stored SID can disambiguate.
+    Severity, CVE and title changes do not alter the historical implied StableIdentity."""
+    if not key:
+        return '', ''
+    fk, _ = _a28_poam_parts(key)
+    p = _a28_fk_parts(fk)
+    sp = _a28_sid_parts(sid)
+    same_control = (len(p) == 5 and len(sp) == 4 and p[0] == sp[0] == 'Compliance'
+                    and bool(p[1]) and p[1] == p[2] == sp[1] == sp[2])
+    ck = _a27a_check_key_from_key(key) if not same_control else '|'.join(sp[:3])
+    implied = _a27a_key_identity(key, bool(p and p[0] == 'Compliance'))
+    if implied and same_control:
+        ip = _a28_sid_parts(implied)
+        implied = ('SI2:' if implied.startswith('SI2:') else '') + '|'.join([ip[0], ip[1], sp[2], ip[3]])
+    return ck, implied
+
+
 def _a27a_row_check_key(r: Dict[str, Any]) -> str:
-    return '|'.join([safe_text(r.get('FindingKey')).split('|', 1)[0], safe_text(r.get('Plugin ID')), safe_text(r.get('Control Reference'))])
+    return _a28_ck(_a28_family(safe_text(r.get('FindingKey'))), safe_text(r.get('Plugin ID')), safe_text(r.get('Control Reference')))
 
 
 def _a27a_base_key(r: Dict[str, Any]) -> str:
@@ -6951,10 +7079,13 @@ def _a27a_prep_manual(manual: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         pid = _a26b_ascii_upper(safe_text(m.get('POAM ID')))
         sid_s = safe_text(m.get('StableIdentity'))
         key = safe_text(m.get('POAMRowKey')) or safe_text(m.get('ManualStateKey')) or safe_text(m.get('FindingKey'))
+        ck_key, implied = _a28_explicit_key_claim(key, sid_s)
+        key_conflict = (_a28_legacy_ambiguous(key, sid_s) or bool(sid_s and implied and sid_s != implied))
         out.append({'i': i, 'n': i + 1, 'fp': a27a_fingerprint(m), 'pid': pid, 'sid_s': sid_s, 'key': key,
                     'fk': safe_text(m.get('FindingKey')), 'hs': _a27a_host_list(m.get('Host (IP)')),
                     'modern': bool(sid_s) or pid.startswith(A27A_ID_PREFIXES),
-                    'ck': _a27a_check_key_from_sid(sid_s) if sid_s else (_a27a_check_key_from_key(key) if key else '')})
+                    'ck_sid': _a27a_check_key_from_sid(sid_s) if sid_s else '',
+                    'ck_key': ck_key, 'key_conflict': key_conflict})
     return out
 
 
@@ -6962,13 +7093,13 @@ def _a27a_decide(sid: str, has_stored: bool, s_id: List[str], s_sid: List[str], 
     """One Manual State row against one POAM table. A = apply (ID/identity or exact key), L = apply (legacy
     finding + host), C = conflict, M = conflict: the POAM ID matches but no identity backs it, '' = nothing."""
     if sid and len(s_sid) > 1:
-        return 'C', s_sid
+        return 'C', _a27a_uniq(s_sid + s_id + s_key)  # B01: every contradicted direct target must be vetoed
     if sid and len(s_sid) == 1:
         t = s_sid[0]
         others = [x for x in _a27a_uniq(s_id + s_key) if x != t]
         return ('C', [t] + others) if others else ('A', [t])
     if sid and s_id:
-        return 'C', s_id                    # the POAM ID points at a finding with another identity
+        return 'C', _a27a_uniq(s_id + s_key)  # both the ID and an explicit key are claims, even when identity disagrees
     if sid and has_stored and s_key:
         return 'C', s_key                   # the stored identity disagrees with the row its key points at
     if not sid and s_id:
@@ -6984,27 +7115,57 @@ def _a27a_decide(sid: str, has_stored: bool, s_id: List[str], s_sid: List[str], 
     return '', []
 
 
-def _a27a_collect(decisions: List[Tuple[Dict[str, Any], Tuple[str, List[str]]]]) -> Dict[str, Dict[str, Any]]:
-    """{target: {row, link, state, notes}}. Two or more rows applying to one target: all become conflicts."""
-    applies = _A27ACounter(t[0] for _ms, (k, t) in decisions if k in ('A', 'L'))
-    res: Dict[str, Dict[str, Any]] = {}
-    for ms, (k, targets) in decisions:
-        if k in ('A', 'L') and applies[targets[0]] > 1:
-            k = 'C'
+def _a28a_collect_global(decisions: List[Tuple[str, Dict[str, Any], Tuple[str, List[str]]]]) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """B01: resolve all raw Manual State claims before applying any of them.
+
+    A target is (route, row key), not merely a row key. A/L are proposed overlays;
+    C/M are contradictory claims that veto overlay; S is informational seen-only.
+    An overlay must be the sole actionable claim by its Manual State row and at its
+    target, with no conflicting claim at either end. Count raw claims (including C/M)
+    first, so a veto elsewhere cannot make a different claim eligible. Existing C/M
+    tokens remain distinct; vetoed A/L become C. S never participates in a veto.
+    """
+    targets_by_row: Dict[int, set] = defaultdict(set)
+    rows_by_target: Dict[Tuple[str, str], set] = defaultdict(set)
+    conflict_rows, conflict_targets = set(), set()
+    for kind, ms, (k, targets) in decisions:
+        if k not in ('A', 'L', 'C', 'M'):
+            continue
         for t in targets:
-            info = res.setdefault(t, {'row': None, 'link': '', 'state': None, 'tokens': set()})
-            if k in ('A', 'L'):
-                info.update(row=ms['n'], link=ms['fp'] + '|' + k, state=ms['i'])
-            elif k:
-                info['tokens'].add((ms['n'], ms['fp'], k))
-    for info in res.values():
-        toks = sorted(info.pop('tokens'), key=lambda x: (x[0], x[2]))
-        info['notes'] = (';' + ';'.join(f'{n}|{fp}|{k}' for n, fp, k in toks) + ';') if toks else ''
+            target = (kind, t)
+            targets_by_row[ms['n']].add(target)
+            rows_by_target[target].add(ms['n'])
+            if k in ('C', 'M'):
+                conflict_rows.add(ms['n'])
+                conflict_targets.add(target)
+
+    res: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for kind, ms, (k, targets) in decisions:
+        for t in targets:
+            target = (kind, t)
+            mark = k
+            if mark in ('A', 'L') and (ms['n'] in conflict_rows or len(targets_by_row[ms['n']]) != 1
+                    or target in conflict_targets or len(rows_by_target[target]) != 1):
+                mark = 'C'
+            info = res.setdefault(kind, {}).setdefault(t, {'row': None, 'link': '', 'state': None, 'tokens': set()})
+            if mark in ('A', 'L'):
+                info.update(row=ms['n'], link=ms['fp'] + '|' + mark, state=ms['i'])
+            elif mark:
+                info['tokens'].add((ms['n'], ms['fp'], mark))
+    for route in res.values():
+        for info in route.values():
+            toks = sorted(info.pop('tokens'), key=lambda x: (x[0], x[2]))
+            info['notes'] = (';' + ';'.join(f'{n}|{fp}|{k}' for n, fp, k in toks) + ';') if toks else ''
     return res
 
 
-def a27a_resolve_poam(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], kind: str) -> Dict[str, Dict[str, Any]]:
-    """Manual State against one POAM table (kind VUL/COMP/APP), exactly as fxResolveManualMatches."""
+def _a27a_collect(decisions: List[Tuple[Dict[str, Any], Tuple[str, List[str]]]]) -> Dict[str, Dict[str, Any]]:
+    """Compatibility wrapper for the one-table resolver tests; production resolves all routes together."""
+    return _a28a_collect_global([('LOCAL', ms, claim) for ms, claim in decisions]).get('LOCAL', {})
+
+
+def _a28a_claims_poam(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], kind: str) -> List[Tuple[Dict[str, Any], Tuple[str, List[str]]]]:
+    """Raw Manual State decisions against one POAM table (kind VUL/COMP/APP), before any veto or overlay."""
     use_control = kind == 'COMP'
     by_id: Dict[str, List[str]] = defaultdict(list)
     by_sid: Dict[str, List[str]] = defaultdict(list)
@@ -7039,7 +7200,7 @@ def a27a_resolve_poam(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], ki
         fh = '' if (ms['modern'] or not ms['key'] or not ms['fk'] or not ms['hs']) else ms['fk'] + A27A_SEP + ';'.join(ms['hs'])
         s_leg = _a27a_uniq(by_fh.get(fh, [])) if fh else []
         k, t = _a27a_decide(sid, bool(ms['sid_s']), s_id, s_sid, s_key, s_leg)
-        if k in ('A', 'L') and t[0] in dup:
+        if k in ('A', 'L') and (ms['key_conflict'] or t[0] in dup):
             k = 'C'
         if not k:
             ref = ((_a27a_sid_ref(sid, use_control) if sid else '')
@@ -7048,32 +7209,45 @@ def a27a_resolve_poam(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], ki
             hs = set(ms['hs'])
             seen = [pk for pk in by_ref.get(ref, []) if not hs or hosts[pk] & hs] if ref else []
             if seen:
-                k, t = 'S', _a27a_uniq(seen)
+                k, t = ('C' if ms['key_conflict'] else 'S'), _a27a_uniq(seen)
         if k:
             decisions.append((ms, (k, t)))
-    return _a27a_collect(decisions)
+    return decisions
 
 
-def a27a_resolve_baseline(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], open_checks: set, current_keys: set) -> Dict[str, Dict[str, Any]]:
-    """Manual State against the Compliance Baseline (fxResolveBaselineMatches): a row attaches to the passing
-    check with the same family|plugin|control (from its stored identity, else its key) when that check fails
-    nowhere in this scan and the Baseline row comes from this scan. Several Baseline rows -> conflict."""
+def a27a_resolve_poam(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], kind: str) -> Dict[str, Dict[str, Any]]:
+    """Resolve one POAM table for callers without other targets; the build uses global resolution."""
+    return _a27a_collect(_a28a_claims_poam(rows, prep, kind))
+
+
+def _a28a_claims_baseline(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], open_checks: set, current_keys: set) -> List[Tuple[Dict[str, Any], Tuple[str, List[str]]]]:
+    """Raw Manual State decisions against the Compliance Baseline. The current passing check
+    must fail nowhere in this scan. Independently collect both the stored identity's check
+    and the explicit key's check (family|plugin|control). Disagreement vetoes every eligible
+    target, even if only one check exists/is passing. The passing output is still allowed
+    to differ from the old failing output; closure/host scope is unchanged."""
     by_ck: Dict[str, List[str]] = defaultdict(list)
     for r in rows:
         bk = _a27a_base_key(r)
-        if bk in current_keys:
-            by_ck[_a27a_row_check_key(r)].append(bk)
+        ck = _a27a_row_check_key(r)
+        if bk in current_keys and ck not in open_checks:
+            by_ck[ck].append(bk)
     decisions = []
     for ms in prep:
         if not (ms['pid'] or ms['sid_s'] or ms['key']):
             continue
-        ck = ms['ck']
-        if not ck or ck in open_checks:
-            continue
-        c = _a27a_uniq(by_ck.get(ck, []))
+        ck_sid, ck_key = ms['ck_sid'], ms['ck_key']
+        c = _a27a_uniq(t for ck in (ck_sid, ck_key) if ck for t in by_ck.get(ck, []))
         if c:
-            decisions.append((ms, ('A' if len(c) == 1 else 'C', c)))
-    return _a27a_collect(decisions)
+            disagree = bool(ck_sid and ck_key and ck_sid != ck_key)
+            k = 'A' if len(c) == 1 and not disagree and not ms['key_conflict'] else 'C'
+            decisions.append((ms, (k, c)))
+    return decisions
+
+
+def a27a_resolve_baseline(rows: List[Dict[str, Any]], prep: List[Dict[str, Any]], open_checks: set, current_keys: set) -> Dict[str, Dict[str, Any]]:
+    """Resolve one Baseline table for callers without other targets; the build uses global resolution."""
+    return _a27a_collect(_a28a_claims_baseline(rows, prep, open_checks, current_keys))
 
 
 def _a27a_overlay_poam(rows: List[Dict[str, Any]], headers: List[str], manual: List[Dict[str, Any]], res: Dict[str, Dict[str, Any]]) -> None:
@@ -7129,6 +7303,8 @@ def _a27a_core(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]], 
     headers_of = {'Vulnerability POAM': VULN_HEADERS, 'Compliance POAM': COMP_HEADERS, 'Application POAM': APP_HEADERS}
     data: Dict[str, List[Dict[str, Any]]] = {}
     applied: List[Tuple[Dict[str, Any], int]] = []
+    # B01: assemble all pre-overlay targets and raw decisions before resolving any claim.
+    decisions: List[Tuple[str, Dict[str, Any], Tuple[str, List[str]]]] = []
     for sheet, prefix, is_comp in A27A_KINDS:
         rows = aggregate(sources[sheet], headers_of[sheet], prefix)
         if sheet == 'Vulnerability POAM':
@@ -7141,13 +7317,7 @@ def _a27a_core(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]], 
             r['_FirstObserved'] = _a26c_group_date(grp, 'First Observed', min)
             r['_LastObserved'] = _a26c_group_date(grp, 'Last Observed', max)
         assign_stable_poam_ids(rows, prefix, use_control=is_comp)
-        res = a27a_resolve_poam(rows, prep, prefix)
-        _a27a_overlay_poam(rows, headers_of[sheet], manual, res)
-        by_pk = {safe_text(r.get('POAMRowKey')): r for r in rows}
-        applied += [(by_pk[t], info['state']) for t, info in res.items() if info['state'] is not None]
-        for r in rows:
-            r['Status'], r['ClosureCheck'] = a26c_lifecycle(r, is_comp, run_date, new_window_days)
-            r['SLAStatus'] = sla_status(r.get('DueDate'), 'Closed' if r['Status'] == A26C_STATUS_PENDING else r['Status'])
+        decisions.extend((prefix, ms, claim) for ms, claim in _a28a_claims_poam(rows, prep, prefix))
         data[sheet] = rows
     # Compliance Baseline: this scan's passing checks merged with the seed (Dev); closure checked per D1/B4.
     current_base = []
@@ -7160,7 +7330,18 @@ def _a27a_core(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]], 
     _a26c_current_first(baseline, filtered_seed, current_base, ('Admin Comments/Evidence',))
     open_checks = {_a27a_row_check_key(r) for r in comp_rows}
     current_keys = {_a27a_base_key(r) for r in current_base}
-    bres = a27a_resolve_baseline(baseline, prep, open_checks, current_keys)
+    decisions.extend(('BASE', ms, claim) for ms, claim in _a28a_claims_baseline(baseline, prep, open_checks, current_keys))
+    global_res = _a28a_collect_global(decisions)
+    for sheet, prefix, is_comp in A27A_KINDS:
+        rows = data[sheet]
+        res = global_res.get(prefix, {})
+        _a27a_overlay_poam(rows, headers_of[sheet], manual, res)
+        by_pk = {safe_text(r.get('POAMRowKey')): r for r in rows}
+        applied += [(by_pk[t], info['state']) for t, info in res.items() if info['state'] is not None]
+        for r in rows:
+            r['Status'], r['ClosureCheck'] = a26c_lifecycle(r, is_comp, run_date, new_window_days)
+            r['SLAStatus'] = sla_status(r.get('DueDate'), 'Closed' if r['Status'] == A26C_STATUS_PENDING else r['Status'])
+    bres = global_res.get('BASE', {})
     _a27a_overlay_baseline(baseline, manual, bres, run_date)
     data = {'Source Pivot': norm,
             'Vulnerability POAM': data['Vulnerability POAM'],
@@ -7787,8 +7968,9 @@ def _a26c_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
     poams = ('qry_VulnerabilityPOAM', 'qry_CompliancePOAM', 'qry_ApplicationPOAM')
     code = q.get('fxPOAMIdCode', '')
     checks['poam_ids_fixed_8_characters'] = (
-        all('Table.Buffer(fxAssignPOAMIds(' in q.get(n, '') for n in poams)
-        and all(q.get(n, '').index('fxAssignPOAMIds(') < q.get(n, '').index('fxResolveManualMatches(') for n in poams)
+        all('Table.Buffer(fxAssignPOAMIds(' in q.get(fn, '') for fn in ('fxA28VulnerabilityTargets', 'fxA28ComplianceTargets', 'fxA28ApplicationTargets'))
+        and all(q.get(n, '').index(fn + '(') < q.get(n, '').index('fxA28ResolveGlobalClaims(') for n, fn in
+                zip(poams, ('fxA28VulnerabilityTargets', 'fxA28ComplianceTargets', 'fxA28ApplicationTargets')))
         and 'Character.ToNumber' not in code and 'TextEncoding.Unicode' in code and str(A27A_HASH_PRIME) in code
         and '{7, 6, 5, 4, 3, 2, 1, 0}' in code and 'Resolve7' not in q.get('fxAssignPOAMIds', '')
         and 'Table.Buffer(WithId)' in q.get('fxAssignPOAMIds', '') and poam_id_code('') == '0' * A27A_CODE_LEN)
@@ -7797,22 +7979,40 @@ def _a26c_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
                                     and 'Reopened' not in COLOR and 'REOPENED' not in _PAINT_VALUE_COLORS
                                     and not any('Reopened' in b for b in q.values())
                                     and 'Reopened' not in _DROPDOWN_LISTS['Status'])
-    checks['compliance_poam_status_never_from_seed'] = 'qry_BaselineSeed' not in q.get('qry_CompliancePOAM', '')
-    checks['baseline_seed_antijoin_dev_only'] = 'JoinKind.LeftAnti' in q.get('qry_ComplianceBaseline', '') and 'ActiveCompIds' in q.get('qry_ComplianceBaseline', '')
+    comp = q.get('qry_CompliancePOAM', '')
+    # The global refusal resolver must see current baseline targets, but seed
+    # history must never directly determine lifecycle status/closure.
+    checks['compliance_poam_status_never_from_seed'] = (comp.count('qry_BaselineSeed') == 1 and
+        comp.count('Seed0') == 2 and 'let B = fxA28BaselineTargets(Src, Seed0)' in comp
+        and 'Seed' not in q.get('fxPOAMLifecycle', '') and 'Reopened' not in comp)
+    checks['baseline_seed_antijoin_dev_only'] = 'JoinKind.LeftAnti' in q.get('fxA28BaselineTargets', '') and 'ActiveCompIds' in q.get('fxA28BaselineTargets', '')
     ms = q.get('qry_ManualState', '')
     checks['manual_state_reads_operator_columns_only'] = ('Table.SelectColumns(Source, ' + _a26c_m_list(MANUAL_STATE_HEADERS)) in ms
     checks['manual_state_formula_columns_never_read'] = not any(c in body for body in q.values() for c in A26C_MANUAL_FORMULA_HEADERS)
     checks['manual_state_has_identity_and_closure_date'] = ('StableIdentity' in MANUAL_STATE_HEADERS and 'ClosureDate' in MANUAL_STATE_HEADERS
                                                             and '_MSRow' in ms and '_MSFp' in ms)
     checks['overlay_column_wise'] = all('Table.ToRecords' not in q.get(n, '') and 'Table.FromRecords' not in q.get(n, '')
-                                        for n in ('fxOverlayManualState', 'fxResolveManualMatches', 'fxResolveBaselineMatches', 'fxManualDecisionsToTargets'))
+                                        for n in ('fxOverlayManualState', 'fxResolveManualMatches', 'fxResolveBaselineMatches', 'fxManualDecisionsToTargets', 'fxA28ResolveGlobalClaims'))
     rm = q.get('fxResolveManualMatches', '')
     checks['manual_state_identity_checked_no_legacy_for_modern'] = ('_sidS' in rm and '_modern' in rm and 'if [_modern] or' in rm and '"M"' in rm)
     f = a26c_manual_state_formulas()['MatchStatus']
     checks['matchstatus_reads_power_query_result'] = ('[ManualStateRow]' in f and '[ManualStateNotes]' in f
                                                       and 'EXACT(tblVulnerabilityPOAM[POAM ID]' not in f)
     checks['outputs_carry_manual_state_links'] = all(h in hdrs for hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS, BASELINE_HEADERS) for h in A27A_HIDDEN)
-    checks['baseline_closure_validated'] = 'fxClosureReasons(' in q.get('fxBaselineClosure', '') and 'fxResolveBaselineMatches(' in q.get('qry_ComplianceBaseline', '')
+    checks['baseline_closure_validated'] = ('fxClosureReasons(' in q.get('fxBaselineClosure', '') and
+        'fxResolveBaselineMatches(' in q.get('fxA28ResolveGlobalClaims', '') and 'fxBaselineClosure(' in q.get('qry_ComplianceBaseline', ''))
+    global_collect = q.get('fxManualDecisionsToTargets', '')
+    global_queries = (*poams, 'qry_ComplianceBaseline')
+    checks['a28a_manual_claims_global_before_overlay'] = (all(
+        'GlobalClaims = if Table.IsEmpty(ActiveManual) then fxA28EmptyMatches() else' in q.get(n, '') and
+        'fxA28RouteMatches(GlobalClaims,' in q.get(n, '') and
+        q[n].index('fxA28ResolveGlobalClaims(') < q[n].index('fxA28RouteMatches(GlobalClaims,')
+        for n in global_queries)
+        and 'Table.Group(Action, {"_MSRow"}' in global_collect
+        and 'Table.Group(Action, {"Route","T"}' in global_collect
+        and 'List.ContainsAny([K], {"C","M"})' in global_collect
+        and 'List.Contains({"A","L","C","M"}, [K])' in global_collect
+        and all('fxResolveManualMatches(' not in q.get(n, '') and 'fxResolveBaselineMatches(' not in q.get(n, '') for n in global_queries))
     f1_bodies = ('fxPOAMIdCode', 'fxPOAMIdRef', 'fxAssignPOAMIds', 'fxBaselineIdentity', 'fxPOAMLifecycle', 'fxClosureReasons',
                  'fxManualDecisionsToTargets', 'fxResolveManualMatches', 'fxResolveBaselineMatches', 'fxOverlayManualState', 'fxBaselineClosure')
     # Every Text.Upper in F1's functions names its culture (or the function uses fxAsciiUpper).
@@ -8294,7 +8494,13 @@ def input_safety_report(manifest: List[Dict[str, Any]], source_rows: int) -> Dic
     """a27b: + import_warnings, one entry per file whose import needs a look: NOHEADER (no header line found),
     NOIDCOLUMN (header has no Plugin ID / CVE / control / application-ID column), NOROWS (no data rows),
     ZERO_ROUTED (rows imported, none reached a POAM, the Baseline or Needs Classification). Warnings, not blockers."""
-    report = _a27b_prev_input_safety_report(manifest, source_rows)
+    # B05: source_rows includes one visible diagnostic placeholder per empty/error file.
+    # Use the manifest's genuine imported record counts for the zero-data release blocker;
+    # preserve source_rows, Raw Source rows and all route/reconciliation counts as before.
+    data_rows = sum(int(m.get('Rows') or 0) for m in manifest
+                    if safe_text(m.get('ImportStatus')).upper().split('_', 1)[0] == 'IMPORTED')
+    report = _a27b_prev_input_safety_report(manifest, data_rows)
+    report['source_data_rows'] = data_rows
     routed = _A26A_STATE.get('routed_by_file')
     warnings = []
     for m in manifest:
@@ -8611,8 +8817,8 @@ def _a27b_patch_queries(q: Dict[str, str]) -> Dict[str, str]:
 def _a27b_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
     checks: Dict[str, Any] = {}
     raw = q.get('qry_RawSource', '')
-    cut_fns = ('fxNormOutput', 'fxMakeFindingKey', 'fxCapText')
-    checks['a27b_cut_guards_never_character_tonumber'] = all('Character.ToNumber' not in q.get(n, '') and 'TextEncoding.Unicode' in q.get(n, '') for n in cut_fns)
+    cut_fns = ('fxMakeFindingKey', 'fxCapText')
+    checks['a27b_cut_guards_never_character_tonumber'] = all('Character.ToNumber' not in q.get(n, '') and 'TextEncoding.Unicode' in q.get(n, '') for n in cut_fns) and 'fxA28Component(fxAsciiUpper(collapsed),4096,true)' in q.get('fxNormOutput','') and 'TextEncoding.Unicode' in q.get('fxA28Digest','')
     checks['a27b_rawsource_best_header_line'] = 'List.PositionOf(hits, best)' in raw and A26A_HEADER_SCAN_LINES >= 100
     checks['a27b_rawsource_utf8_fffd_kept'] = 'replaced > literal' in raw and decode_source_bytes('Plugin ID,Severity\r\n1,\ufffd\r\n'.encode())['Encoding'] == 'UTF-8'
     checks['a27b_rawsource_stray_nul_not_utf16'] = decode_source_bytes(b'P\x00lugin ID,Severity\r\n1,High\r\n')['Encoding'] == 'UTF-8'
@@ -8628,11 +8834,301 @@ def _a27b_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
     return checks
 
 
+
+# ---------------------------------------------------------------------------
+# A28A B01: resolve Manual State claims across *all* pre-overlay targets, before
+# any target receives operator notes. Functions share the caller's buffered Src;
+# no extra worksheet loads or reads of a query-loaded table. The empty-active-
+# Manual branch is deliberately lazy: it never computes another route's targets.
+# ---------------------------------------------------------------------------
+_A28A_M_GLOBAL_COLLECT = r'''(D as table) as table =>
+let
+    // Every candidate is namespaced by route. S (still detected) is informational
+    // and never competes with an apply. Vetoes are computed from RAW actionable
+    // claims, not a partially resolved local result or a previous veto.
+    E = Table.Buffer(Table.SelectRows(Table.ExpandListColumn(Table.SelectColumns(D, {"Route", "_MSRow", "_MSFp", "_State", "K", "T"}), "T"), each [K] <> "" and [T] <> null)),
+    Action = Table.SelectColumns(Table.SelectRows(E, each List.Contains({"A","L","C","M"}, [K])), {"Route","T","_MSRow","K"}),
+    RowStats = Table.Group(Action, {"_MSRow"}, {{"VetoRow", each List.ContainsAny([K], {"C","M"}) or Table.RowCount(Table.Distinct(Table.SelectColumns(_, {"Route","T"}))) > 1, type logical}}),
+    TargetStats = Table.Group(Action, {"Route","T"}, {{"VetoTarget", each List.ContainsAny([K], {"C","M"}) or List.Count(List.Distinct([_MSRow])) > 1, type logical}}),
+    JRow = Table.NestedJoin(E, {"_MSRow"}, RowStats, {"_MSRow"}, "_RowStats", JoinKind.LeftOuter),
+    JTarget = Table.NestedJoin(JRow, {"Route","T"}, TargetStats, {"Route","T"}, "_TargetStats", JoinKind.LeftOuter),
+    WithDecision = Table.AddColumn(JTarget, "K2", each
+        if ([K] = "A" or [K] = "L") and
+            ((not Table.IsEmpty([_RowStats]) and [_RowStats]{0}[VetoRow]) or
+             (not Table.IsEmpty([_TargetStats]) and [_TargetStats]{0}[VetoTarget]))
+        then "C" else [K], type text),
+    Vetoed = Table.Buffer(Table.SelectColumns(WithDecision, {"Route","T","_MSRow","_MSFp","_State","K2"})),
+    Applied = Table.SelectRows(Vetoed, each [K2] = "A" or [K2] = "L"),
+    AppliedOut = Table.SelectColumns(Table.AddColumn(Applied, "ManualStateLink", each [_MSFp] & "|" & [K2], type text), {"Route","T","_MSRow","ManualStateLink","_State"}),
+    Tokens = Table.SelectRows(Vetoed, each [K2] = "C" or [K2] = "M" or [K2] = "S"),
+    Notes = Table.Group(Tokens, {"Route","T"}, {{"ManualStateNotes", each let s = Table.Sort(Table.Distinct(Table.SelectColumns(_, {"_MSRow","_MSFp","K2"})), {{"_MSRow",Order.Ascending},{"K2",Order.Ascending}}) in ";" & Text.Combine(List.Transform(List.Zip({s[_MSRow],s[_MSFp],s[K2]}), each Text.From(_{0}) & "|" & _{1} & "|" & _{2}), ";") & ";", type text}}),
+    Keys = Table.Distinct(Table.Combine({Table.SelectColumns(AppliedOut, {"Route","T"}), Table.SelectColumns(Notes, {"Route","T"})})),
+    J1 = Table.NestedJoin(Keys, {"Route","T"}, AppliedOut, {"Route","T"}, "_A", JoinKind.LeftOuter),
+    J2 = Table.NestedJoin(J1, {"Route","T"}, Notes, {"Route","T"}, "_N", JoinKind.LeftOuter),
+    O1 = Table.AddColumn(J2, "ManualStateRow", each if Table.IsEmpty([_A]) then null else [_A]{0}[_MSRow]),
+    O2 = Table.AddColumn(O1, "ManualStateLink", each if Table.IsEmpty([_A]) then null else [_A]{0}[ManualStateLink]),
+    O3 = Table.AddColumn(O2, "Chosen", each if Table.IsEmpty([_A]) then null else [_A]{0}[_State]),
+    O4 = Table.AddColumn(O3, "ManualStateNotes", each if Table.IsEmpty([_N]) then "" else [_N]{0}[ManualStateNotes], type text),
+    Out = Table.RenameColumns(Table.SelectColumns(O4, {"Route","T","ManualStateRow","ManualStateLink","Chosen","ManualStateNotes"}), {{"T","Target"}})
+in
+    Out'''
+
+_A28A_M_GLOBAL_HELPERS = {
+    'fxA28ActiveManual': r'''(Manual as table) as table =>
+    Table.Buffer(Table.SelectRows(Manual, each fxSafeText([#"POAM ID"]) <> "" or fxSafeText([StableIdentity]) <> "" or fxSafeText([POAMRowKey]) <> "" or fxSafeText([ManualStateKey]) <> "" or fxSafeText([FindingKey]) <> ""))''',
+    'fxA28EmptyMatches': r'''() as table =>
+    #table({"Route","Target","ManualStateRow","ManualStateLink","Chosen","ManualStateNotes"}, {})''',
+    'fxA28ResolveGlobalClaims': r'''(Manual as table, Targets as record) as table =>
+let
+    Tag = (route as text, decisions as table) as table => Table.AddColumn(decisions, "Route", each route, type text),
+    Decided = Table.Combine({
+        Tag("VUL", fxResolveManualMatches(Targets[VUL], Manual, "VUL")),
+        Tag("COMP", fxResolveManualMatches(Targets[COMP], Manual, "COMP")),
+        Tag("APP", fxResolveManualMatches(Targets[APP], Manual, "APP")),
+        Tag("BASE", fxResolveBaselineMatches(Targets[BASE], Manual, Targets[OpenChecks]))}),
+    Output = fxManualDecisionsToTargets(Decided)
+in
+    Output''',
+    'fxA28RouteMatches': r'''(Matches as table, route as text) as table =>
+    Table.RemoveColumns(Table.SelectRows(Matches, each [Route] = route), {"Route"})''',
+}
+
+
+def _a28a_m_patch_queries(q: Dict[str, str]) -> Dict[str, str]:
+    # Keep the original per-route match precedence. Their outputs become raw
+    # decision lists, rather than prematurely applying/collecting on one route.
+    out = dict(q)
+    old_collect = ('    Output = if Table.IsEmpty(Active) then #table({"Target", "ManualStateRow", "ManualStateLink", "Chosen", "ManualStateNotes"}, {})\n'
+                   '        else fxManualDecisionsToTargets(Decided)\n')
+    raw_decisions = ('    Output = if Table.IsEmpty(Active) then #table({"_MSRow","_MSFp","_State","K","T"}, {})\n'
+                     '        else Table.SelectColumns(Decided, {"_MSRow","_MSFp","_State","K","T"})\n')
+    for n in ('fxResolveManualMatches', 'fxResolveBaselineMatches'):
+        _a27a_sub(out, n, old_collect, raw_decisions)
+        # qry_ManualState already fills its helper, but keep standalone candidate
+        # selection explicitly aligned with Python's FindingKey-only fallback.
+        _a27a_sub(out, n, 'in if pk <> "" then pk else mk, type text)', 
+                   'in if pk <> "" then pk else if mk <> "" then mk else fxSafeText([FindingKey]), type text)')
+    # A local refusal must expose every directly contradictory target to the
+    # global veto, including an ID/key omitted by the old early-C branch.
+    _a27a_sub(out, 'fxResolveManualMatches', 'if sid <> "" and List.Count(sSid) > 1 then [K = "C", T = sSid]',
+              'if sid <> "" and List.Count(sSid) > 1 then [K = "C", T = List.Distinct(sSid & sId & sKey)]')
+    _a27a_sub(out, 'fxResolveManualMatches', 'else if sid <> "" and not List.IsEmpty(sId) then [K = "C", T = sId]',
+              'else if sid <> "" and not List.IsEmpty(sId) then [K = "C", T = List.Distinct(sId & sKey)]')
+    if '    Applies = Table.SelectRows(E, each [K] = "A" or [K] = "L")' not in out['fxManualDecisionsToTargets']:
+        raise RuntimeError('a28a: local claim collector anchor missing')
+    out['fxManualDecisionsToTargets'] = _A28A_M_GLOBAL_COLLECT
+
+    # Factor EXACT pre-overlay aggregate prefixes into functions. The same
+    # function supplies the local output and every nonempty global claim set;
+    # neither a second aggregation implementation nor a loaded-output dependency.
+    specs = (
+        ('qry_VulnerabilityPOAM', 'fxA28VulnerabilityTargets', 'VUL', 'RenamedCarry',
+         '    ManualMatches = fxResolveManualMatches(RenamedCarry,qry_ManualState,"VUL"),\n',
+         '    ManualResolved = fxOverlayManualState(', '(Src as table, Repo0 as table) as table =>'),
+        ('qry_CompliancePOAM', 'fxA28ComplianceTargets', 'COMP', 'Grouped',
+         '    ManualState0 = qry_ManualState,\n    ManualDistinct0 = fxResolveManualMatches(Grouped,ManualState0,"COMP"),\n',
+         '    HasManual = Table.RowCount(', '(Src as table) as table =>'),
+        ('qry_ApplicationPOAM', 'fxA28ApplicationTargets', 'APP', 'Grouped',
+         '    ManualState0 = qry_ManualState,\n    ManualMatches = fxResolveManualMatches(Grouped,ManualState0,"APP"),\n',
+         '    RenamedM = fxOverlayManualState(', '(Src as table) as table =>'),
+        ('qry_ComplianceBaseline', 'fxA28BaselineTargets', 'BASE', 'GroupedB',
+         '    BaseRunDate = Date.From(DateTime.LocalNow()),\n    BaseMatches = fxResolveBaselineMatches(GroupedB, qry_ManualState, OpenChecks),\n',
+         '    Attached = if Table.IsEmpty(', '(Src as table, Seed0 as table) as record =>'),
+    )
+    prefix = 'let\n    Src = qry_NormalizedSource,\n'
+    source_args = {}
+    funcs, parts = {}, {}
+    for name, fn, route, var, boundary, tail_start, signature in specs:
+        body = out[name]
+        if not body.startswith(prefix) or body.count(boundary) != 1:
+            raise RuntimeError(f'a28a: pre-overlay boundary changed: {name}')
+        pre, tail = body[len(prefix):].split(boundary, 1)
+        if not tail.startswith(tail_start) or not pre.endswith(',\n'):
+            raise RuntimeError(f'a28a: overlay anchor changed: {name}')
+        # Source-reference values are explicitly passed by the caller, so
+        # these pure functions themselves never mix query references/sources.
+        arg = 'Repo0' if route == 'VUL' else 'Seed0' if route == 'BASE' else None
+        if arg:
+            lines = [line for line in pre.splitlines(keepends=True) if line.startswith('    '+arg+' = try qry_')]
+            if len(lines) != 1:
+                raise RuntimeError(f'a28a: source argument anchor changed: {name}/{arg}')
+            source_args[arg] = lines[0]
+            pre = pre.replace(lines[0], '', 1)
+        final = '[Rows = GroupedB, OpenChecks = OpenChecks]' if route == 'BASE' else var
+        funcs[fn] = signature + '\nlet\n' + pre[:-2] + '\nin\n    ' + final
+        parts[route] = (name, fn, var, tail)
+    if set(source_args) != {'Repo0', 'Seed0'}:
+        raise RuntimeError('a28a: missing source arguments')
+
+    calls = {'VUL': 'fxA28VulnerabilityTargets(Src, Repo0)', 'COMP': 'fxA28ComplianceTargets(Src)',
+             'APP': 'fxA28ApplicationTargets(Src)', 'BASE': 'fxA28BaselineTargets(Src, Seed0)'}
+    for route, (name, fn, var, tail) in parts.items():
+        # Let bindings are lazy, as is the if branch. In particular the other
+        # three target aggregates and their input queries are not evaluated at
+        # all when ActiveManual is empty. The local aggregate is reused by name.
+        local = ('    BaseTargets = ' + calls['BASE'] + ',\n    GroupedB = BaseTargets[Rows],\n'
+                 if route == 'BASE' else '    ' + var + ' = ' + calls[route] + ',\n')
+        baseref = 'BaseTargets' if route == 'BASE' else calls['BASE']
+        slots = {r: var if r == route else calls[r] for r in ('VUL', 'COMP', 'APP')}
+        global_claims = ('    ActiveManual = fxA28ActiveManual(qry_ManualState),\n'
+                         '    GlobalClaims = if Table.IsEmpty(ActiveManual) then fxA28EmptyMatches() else\n'
+                         '        let B = ' + baseref + ',\n'
+                         '            Targets = [VUL = ' + slots['VUL'] + ', COMP = ' + slots['COMP'] + ', APP = ' + slots['APP'] + ', BASE = B[Rows], OpenChecks = B[OpenChecks]]\n'
+                         '        in fxA28ResolveGlobalClaims(ActiveManual, Targets),\n')
+        match_var = 'ManualDistinct0' if route == 'COMP' else 'BaseMatches' if route == 'BASE' else 'ManualMatches'
+        extra = '    BaseRunDate = Date.From(DateTime.LocalNow()),\n' if route == 'BASE' else ''
+        out[name] = (prefix + source_args['Repo0'] + source_args['Seed0'] + local + global_claims + extra +
+                     '    ' + match_var + ' = fxA28RouteMatches(GlobalClaims, "' + route + '"),\n' + tail)
+
+    # Install helpers immediately before the first POAM query definition.
+    result = {}
+    for n, body in out.items():
+        if n == 'qry_VulnerabilityPOAM':
+            if any(k in out for k in (*funcs, *_A28A_M_GLOBAL_HELPERS)):
+                raise RuntimeError('a28a: target/global helper name collision')
+            result.update(funcs)
+            result.update(_A28A_M_GLOBAL_HELPERS)
+        result[n] = body
+    return result
+
+
+# a28a full-evidence identity helpers; used only by the key/identity paths.
+_A28_M = {
+    'fxA28Digest': '''(value as text) as text =>
+let
+    bytes = List.Buffer(Binary.ToList(Text.ToBinary(value, TextEncoding.Unicode, false))),
+    mods = {1099511627689,1099511627609,1099511627581}, bases = {8191,8179,8167},
+    hex = "0123456789ABCDEF",
+    hashes = List.Transform({0..2}, (i) => let h = List.Accumulate(bytes, 0, (a,b) => Number.Mod(a * bases{i} + b, mods{i})) in
+        Text.Combine(List.Transform({9..0}, (j) => Text.At(hex, Number.Mod(Number.IntegerDivide(h, Number.Power(16,j)),16))))),
+    out = Number.ToText(List.Count(bytes), "0", "en-US") & ":" & Text.Combine(hashes)
+in out'''.replace('{9..0}', '{9,8,7,6,5,4,3,2,1,0}'),
+    'fxA28Component': '''(value as any, limit as number, evidence as logical) as text =>
+let
+    t = fxSafeText(value),
+    n = Text.Length(t),
+    token = if n > limit then "~A28~H" & fxA28Digest(t)
+        else if Text.Contains(t, "|") or Text.StartsWith(t, "~A28~") or Text.StartsWith(t, "NOREF:") or (evidence and n >= 498)
+        then "~A28~B" & Binary.ToText(Text.ToBinary(t, TextEncoding.Utf8, false), BinaryEncoding.Base64)
+        else t
+in token''',
+    'fxA28Uncomponent': '''(value as text) as text => if Text.StartsWith(value,"~A28~B") then
+    (try Text.FromBinary(Binary.FromText(Text.Middle(value,6),BinaryEncoding.Base64),TextEncoding.Utf8) otherwise "")
+    else if Text.StartsWith(value,"~A28~H") then "" else value''',
+    'fxA28FKParts': '''(key as text) as list => Text.Split(if Text.StartsWith(key,"FK2:") then Text.Middle(key,4) else key,"|")''',
+    'fxA28Family': '''(key as text) as text => fxA28FKParts(key){0}''',
+    'fxA28POAMKey': '''(fk as text, ev as text) as text => (if Text.StartsWith(fk,"FK2:") or Text.StartsWith(ev,"~A28~") then "PK2:" else "") & fk & "|POAM|" & ev''',
+    'fxA28POAMParts': '''(key as text) as record =>
+let
+    k = if Text.StartsWith(key,"PK2:") then Text.Middle(key,4) else key,
+    pos = Text.PositionOf(k,"|POAM|",Occurrence.Last)
+in [FK=if pos < 0 then k else Text.Start(k,pos), Ev=if pos < 0 then "" else Text.Middle(k,pos+6), HasEvidence=pos>=0]''',
+    'fxA28Identity': '''(family as text, plugin as any, control as any, ev as text, titleComponent as text) as text =>
+let
+    raw = fxSafeText(plugin), p = if raw="" then "NOREF:" & titleComponent else fxA28Component(raw,1024,false),
+    c = fxA28Component(control,1024,false),
+    version = raw="" or Text.StartsWith(p,"~A28~") or Text.StartsWith(c,"~A28~") or Text.StartsWith(ev,"~A28~") or (raw="" and Text.StartsWith(titleComponent,"~A28~"))
+in (if version then "SI2:" else "") & Text.Combine({family,p,c,ev},"|")''',
+    'fxA28SIDParts': '''(sid as text) as list => Text.Split(if Text.StartsWith(sid,"SI2:") then Text.Middle(sid,4) else sid,"|")''',
+    'fxA28CK': '''(family as text, plugin as any, control as any) as text => Text.Combine({family,fxA28Component(plugin,1024,false),fxA28Component(control,1024,false)},"|")''',
+    'fxA28LegacyAmbiguous': '''(key as text, sid as text) as logical =>
+let
+    s = Text.Split(sid,"|"),
+    k = fxA28POAMParts(key)
+in (sid<>"" and not Text.StartsWith(sid,"SI2:") and (List.Count(s)<>4 or Text.StartsWith(s{1},"NOREF:") or List.AnyTrue(List.Transform(s,each Text.StartsWith(_,"~A28~"))) or Text.Length(List.Last(s))>=498)) or
+    (key<>"" and not Text.StartsWith(key,"PK2:") and not Text.StartsWith(key,"FK2:") and
+       (List.Count(Text.Split(k[FK],"|"))<>5 or Text.Contains(k[Ev],"|") or List.AnyTrue(List.Transform(Text.Split(k[FK],"|") & {k[Ev]},each Text.StartsWith(_,"~A28~"))) or Text.Length(k[Ev])>=498))''',
+    'fxA28KeyIdentity': '''(key as text,useControl as logical) as text =>
+let
+    kp=fxA28POAMParts(key), p=fxA28FKParts(kp[FK]),
+    result=if not kp[HasEvidence] or fxA28LegacyAmbiguous(key,"") or List.Count(p)<>5 then "" else
+        let plug=p{1}, ctl=if useControl and p{2}<>plug then p{2} else "", ev=kp[Ev], slot=if plug="" then "NOREF:"&p{4} else plug,
+            version=plug="" or List.AnyTrue(List.Transform({plug,ctl,ev},each Text.StartsWith(_,"~A28~"))) or (plug="" and Text.StartsWith(p{4},"~A28~"))
+        in (if version then "SI2:" else "") & Text.Combine({p{0},slot,ctl,ev},"|")
+in result''',
+    'fxA28ExplicitKeyClaim': '''(k as text,sid as text) as record =>
+let
+    p=fxA28FKParts(fxA28POAMParts(k)[FK]), sp=fxA28SIDParts(sid),
+    sameControl=List.Count(p)=5 and List.Count(sp)=4 and p{0}="Compliance" and sp{0}="Compliance" and p{1}<>"" and p{1}=p{2} and p{1}=sp{1} and p{1}=sp{2},
+    ck=if sameControl then Text.Combine(List.FirstN(sp,3),"|") else if List.Count(p)<3 then "" else Text.Combine({p{0},p{1},if p{2}<>p{1} then p{2} else ""},"|"),
+    implied=fxA28KeyIdentity(k,List.Count(p)>0 and p{0}="Compliance"), ip=fxA28SIDParts(implied),
+    old=if implied<>"" and sameControl then (if Text.StartsWith(implied,"SI2:") then "SI2:" else "") & Text.Combine({ip{0},ip{1},sp{2},ip{3}},"|") else implied
+in [CK=ck,OldIdentity=old]''',
+    'fxA28ManualKeyConflict': '''(k as text,sid as text) as logical =>
+let old=fxA28ExplicitKeyClaim(k,sid)[OldIdentity]
+in fxA28LegacyAmbiguous(k,sid) or (sid<>"" and old<>"" and sid<>old)''',
+}
+
+
+def _a28_b02_queries(q):
+    """Patch actual post-a27b queries. Anchors deliberately fail if the B01 stage topology changes."""
+    q.update(_A28_M)
+    norm=q['fxNormOutput']
+    cut=norm.index('    // a26b: cut at 500')
+    q['fxNormOutput']=norm[:cut].rstrip().rstrip(',') + '\nin\n    fxA28Component(fxAsciiUpper(collapsed),4096,true)'
+    q['fxMakeFindingKey']=_a27b_sub(q['fxMakeFindingKey'],
+        'in Text.Combine({fxSafeText(sourceFamily), fxSafeText(pluginId), fxSafeText(referenceValue), fxSafeText(severityValue), cut}, "|")',
+        ',\n    parts = {fxSafeText(sourceFamily), fxSafeText(pluginId), fxSafeText(referenceValue), fxSafeText(severityValue), cut},\n    encoded = List.Transform(parts, each fxA28Component(_,1024,false))\nin (if encoded=parts then "" else "FK2:") & Text.Combine(encoded, "|")','a28 FindingKey')
+    q['fxMakeEvidenceVariantKey']=_a27b_sub(q['fxMakeEvidenceVariantKey'],
+        'in "EV1." & Text.Combine(encoded, ".")',
+        ',\n    full = "EV1." & Text.Combine(encoded,".")\nin if Text.Length(full)<=32767 then full else "EV2." & fxA28Digest(full)','a28 evidence')
+    q['qry_NormalizedSource']=_a27b_sub(q['qry_NormalizedSource'],'poamKey = findKey & "|POAM|" & fxNormOutput(output)',
+        'poamKey = fxA28POAMKey(findKey,fxNormOutput(output))','a28 row key')
+    body=q['fxAssignPOAMIds']
+    a=body.index('    WithKey = '); b=body.index('    WithId = ',a)
+    q['fxAssignPOAMIds']=body[:a]+'''    WithKey = Table.AddColumn(t, "StableIdentity", each let fk=fxSafeText([FindingKey]), p=fxA28FKParts(fk),
+        kp=fxA28POAMParts(fxSafeText([POAMRowKey])), ev=if kp[HasEvidence] then kp[Ev] else fxNormOutput([#"Plugin Output"])
+        in fxA28Identity(p{0},[#"Plugin ID"],if useControl then [#"Control Reference"] else "",ev,if List.Count(p)>4 then p{4} else ""), type text),
+'''+body[b:]
+    # All pre-overlay candidate builders use the same structural identity rules.
+    for name in tuple(q):
+        body=q[name]
+        if 'KeyIdentity = (k as text)' in body and 'SidRef = ' in body:
+            a=body.index('    KeyIdentity = '); b=body.index('    IdRef = ',a)
+            body=body[:a]+'''    KeyIdentity = (k as text) as text => fxA28KeyIdentity(k,useControl),
+    SidRef = (s as text) as text => let segs=fxA28SIDParts(s), plug=Seg(segs,1), ctl=Seg(segs,2) in RefOf(fxA28Uncomponent(if useControl and ctl<>"" then ctl else plug)),
+    KeyRef = (k as text) as text => let segs=fxA28FKParts(fxA28POAMParts(k)[FK]), plug=Seg(segs,1), ref=Seg(segs,2), ctl=if ref<>plug then ref else "" in RefOf(fxA28Uncomponent(if useControl and ctl<>"" then ctl else plug)),
+'''+body[b:]
+            # Replace final decision, including a legacy seen target (diagnostic conflict, never an apply).
+            body=_a27b_sub(body,'if d1[K] = "" and not List.IsEmpty(seen) then [K = "S", T = seen] else d1',
+                'if fxA28ManualKeyConflict(r[_key],r[_sidS]) and (d1[K]="A" or d1[K]="L") then [K="C",T=d1[T]] else if d1[K] = "" and not List.IsEmpty(seen) then [K = if fxA28ManualKeyConflict(r[_key],r[_sidS]) then "C" else "S", T = seen] else d1',name)
+        if 'CK3 = (s as text)' in body and 'KeyCK = (k as text)' in body:
+            body=_a27b_sub(body,'// (stored identity, else its key) when that check fails nowhere in this scan. Several rows -> conflict.',
+                '// (stored identity and explicit key independently) when that check fails nowhere in this scan. Disagreement or several rows -> conflict.',name)
+            a=body.index('    CK3 = '); b=body.index('    M1 = ',a)
+            body=body[:a]+'''    CK3 = (s as text) as text => Text.Combine(List.FirstN(fxA28SIDParts(s) & {"","",""},3),"|"),
+    KeyCK = (k as text,s as text) as text => fxA28ExplicitKeyClaim(k,s)[CK],
+'''+body[b:]
+            # B01: independently join both explicit check keys against the narrow, current-only
+            # passing target table. Disagreement is a conflict even if one check has no eligible
+            # target; all matched targets receive that conflict before any global overlay.
+            start=body.index('    M5 = Table.AddColumn(Active, "_ck",')
+            end=body.index('    Output = if Table.IsEmpty(Active)',start)
+            old=body[start:end]
+            if old.count('JoinKind.LeftAnti')!=1 or old.count('JoinKind.Inner')!=1 or old.count('each if List.Count([T]) = 1 then "A" else "C"')!=1:
+                raise RuntimeError('a28a: Baseline candidate anchor changed')
+            body=_a27b_sub(body,old,'''    M5 = Table.AddColumn(Active, "_ckSid", each if [_sidS] <> "" then CK3([_sidS]) else "", type text),
+    M6 = Table.AddColumn(M5, "_ckKey", each if [_key] <> "" then KeyCK([_key],[_sidS]) else "", type text),
+    Candidates = Table.SelectRows(M6, each [_ckSid] <> "" or [_ckKey] <> ""),
+    Cur = Table.SelectRows(Current, each [_HasCurrent] = true),
+    Slim0 = Table.SelectColumns(Table.AddColumn(Cur, "_ckT", each fxA28CK(fxA28Family(fxSafeText([FindingKey])),[#"Plugin ID"],[#"Control Reference"]), type text), {"_BaselineKey", "_ckT"}),
+    Slim = Table.Buffer(Table.SelectColumns(Table.NestedJoin(Slim0, {"_ckT"}, OpenChecks, {"_CheckKey"}, "_Open", JoinKind.LeftAnti), {"_BaselineKey", "_ckT"})),
+    J1 = Table.NestedJoin(Candidates, {"_ckSid"}, Slim, {"_ckT"}, "_BySid", JoinKind.LeftOuter),
+    J2 = Table.NestedJoin(J1, {"_ckKey"}, Slim, {"_ckT"}, "_ByKey", JoinKind.LeftOuter),
+    RawTargets = Table.AddColumn(J2, "T", each List.Distinct((if [_ckSid] = "" then {} else Table.Column([_BySid], "_BaselineKey")) & (if [_ckKey] = "" then {} else Table.Column([_ByKey], "_BaselineKey"))), type list),
+    Hits = Table.SelectRows(RawTargets, each not List.IsEmpty([T])),
+    Decided = Table.AddColumn(Hits, "K", each if List.Count([T]) = 1 and ([_ckSid] = "" or [_ckKey] = "" or [_ckSid] = [_ckKey]) and not fxA28ManualKeyConflict([_key],[_sidS]) then "A" else "C", type text),
+''',name)
+        body=body.replace('Text.BeforeDelimiter(fxSafeText([FindingKey]), "|") & "|" & fxSafeText([#"Plugin ID"]) & "|" & fxSafeText([#"Control Reference"])','fxA28CK(fxA28Family(fxSafeText([FindingKey])),[#"Plugin ID"],[#"Control Reference"])')
+        q[name]=body
+    return q
+
+
 _a27b_prev_build_pq_queries = build_pq_queries
 
 
 def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
-    q = _a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book)))
+    q = _a28_b02_queries(_a28a_m_patch_queries(_a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book)))))
     defects = [f'{name}: {err}' for name, body in q.items() for err in _m_balance_errors(body)]
     if defects:
         raise RuntimeError('a27b: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))

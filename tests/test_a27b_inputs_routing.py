@@ -272,7 +272,9 @@ def test_fixture_static_build(tmp_path):
         base = {r["Control Reference"]: r for r in rows("Compliance Baseline")}
         hosts = base["SV-271501r1_rule"]["Host (IP)"]
         assert hosts.endswith(" more)") and len(hosts) <= 32767
-        assert base["SV-271502r1_rule"]["EvidenceVariantKeyList"] == "... (+1 more)"
+        # Golden EV2 digest of the complete deterministic 15-compliance-baseline-caps.csv row,
+        # no discarded evidence marker (A28).
+        assert base["SV-271502r1_rule"]["EvidenceVariantKeyList"] == "EV2.80250:7967DA821BD684D231033E6DEA39EF"
         assert {r["RouteResult"] for r in rows("Route Reconciliation")} == {"PASS"}
     finally:
         wb.close()

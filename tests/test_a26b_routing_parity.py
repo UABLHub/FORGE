@@ -94,12 +94,10 @@ def m_pair_at(t, i):
 
 
 def m_norm_output(s):
-    anchor("fxNormOutput", "Text.SplitAny(t, ws)", M_PAIR_GUARD + " then 499 else 500", "fxAsciiUpper(cut)")
-    t = u16(m_safe_text(s))
-    collapsed = " ".join(p for p in m_split_any(t, M_WS) if p != "")
-    if len(collapsed) > 500:
-        collapsed = collapsed[:499] if m_pair_at(collapsed, 499) else collapsed[:500]
-    return from_u16(m_ascii_upper(collapsed))
+    from a28_key_memu import norm_output, verify_anchors
+    verify_anchors(Q)
+    anchor("fxNormOutput", "Text.SplitAny(t, ws)")
+    return norm_output(s, M_WS)
 
 
 def m_cve_list(value):
@@ -461,7 +459,8 @@ def test_baseline_keeps_every_passing_host_python():
 
 def m_compliance_baseline(current_grouped, seed):
     """EMUL of the final regroup in qry_ComplianceBaseline (seed rows first, then current)."""
-    b = Q["qry_ComplianceBaseline"]
+    b = Q["fxA28BaselineTargets"]
+    assert "fxA28BaselineTargets(Src, Seed0)" in Q["qry_ComplianceBaseline"]
     for frag in ('Combined = Table.Combine({Table.AddColumn(SeedColumns,"_ScannerCurrent",each false,type logical), Table.AddColumn(CurrentColumnsTyped',
                  'WithKey = Table.AddColumn(Clean, "_BaselineKey", each if fxSafeText(fxRecordFieldOrDefault(_,"FindingKey",""))<>""',
                  '{"Host (IP)", each fxSplitJoin(_,"Host (IP)"), type text}', '{"EvidenceVariantKeyList", each fxSplitJoin(_,"EvidenceVariantKeyList"), type text}',

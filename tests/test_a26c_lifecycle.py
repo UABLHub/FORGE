@@ -144,8 +144,9 @@ def test_closure_verified_on_baseline_when_check_now_passes():
     # a27a (ChatGPT M02): a row applied to the Baseline keeps its own keys and COMP ID (RC1 rewrote them).
     assert migrated[0]["POAMRowKey"] == failing["POAMRowKey"]
     anchor("fxBaselineClosure", '"CLOSED")', 'then "Closure verified" else "Rejected: "')
-    anchor("qry_ComplianceBaseline", "BaseMatches = fxResolveBaselineMatches(GroupedB, qry_ManualState, OpenChecks)",
-           '{"Admin Comments/Evidence", each CurrentFirstText(_,"Admin Comments/Evidence"), type text}')
+    anchor("qry_ComplianceBaseline", 'BaseMatches = fxA28RouteMatches(GlobalClaims, "BASE")')
+    anchor("fxA28ResolveGlobalClaims", 'Tag("BASE", fxResolveBaselineMatches(Targets[BASE], Manual, Targets[OpenChecks]))')
+    anchor("fxA28BaselineTargets", '{"Admin Comments/Evidence", each CurrentFirstText(_,"Admin Comments/Evidence"), type text}')
 
 
 # a27a: RC1's resolver, formula-semantics, formula-text and COM tests are superseded by D5/B3; their cases

@@ -176,9 +176,15 @@ def native_snapshot_health(snap, query):
     if required and required not in header:
         return {"error": f"Excel snapshot has no {required} column"}
     index = header.index("ImportStatus") if query == RAW_QUERY[0] else None
-    return {"rows": sum(1 for r in rows if any(v not in (None, "") for v in r)),
-            "error_cells": sum(is_typed_excel_error(v) for r in rows for v in r),
-            "import_errors": sum(str(r[index]).strip().upper() == "ERROR" for r in rows) if index is not None else 0}
+    result = {"rows": sum(1 for r in rows if any(v not in (None, "") for v in r)),
+              "error_cells": sum(is_typed_excel_error(v) for r in rows for v in r),
+              "import_errors": sum(str(r[index]).strip().upper() == "ERROR" for r in rows) if index is not None else 0}
+    if index is not None:
+        # B05: NOROWS and ERROR are diagnostic placeholders, not imported source records.
+        # NOHEADER/NOIDCOLUMN/encoding warning tokens on actual imported records are allowed.
+        statuses = [str(r[index]).strip().upper().split("_") for r in rows]
+        result["source_data_rows"] = sum(s[0] == "IMPORTED" and "NOROWS" not in s for s in statuses)
+    return result
 
 
 def summary_value_matches(expected, actual):
@@ -1622,6 +1628,10 @@ def verdict(rep, expected, table_budget, total_budget, order=A24_ORDER, retired=
                     f"snapshot {r.get('rows')} vs refresh {actual_rows}")
             if q == RAW_QUERY[0]:
                 add(f"native Raw Source reports no import errors ({label})", r.get("import_errors") == 0, str(r.get("import_errors")))
+                native_data_rows = r.get("source_data_rows")
+                add(f"native Raw Source contains at least one imported data row ({label})",
+                    type(native_data_rows) is int and type(r.get("rows")) is int and 0 < native_data_rows <= r["rows"],
+                    f"data rows {native_data_rows}; visible rows {r.get('rows')}")
 
     # ---- parity (operator tables + Needs Classification) and Raw Source
     section[0] = "parity"
@@ -1862,7 +1872,7 @@ def write_markdown(path, rep, checks, failed, expected, summary_expected, src):
     safety = rep.get("build_input_safety") or {}
     if safety:
         lines += ["## Input safety (Python build, same files)", "",
-                  f"- import errors: {len(safety.get('import_errors') or [])}; source rows zero: {safety.get('zero_source_rows')}",
+                  f"- import errors: {len(safety.get('import_errors') or [])}; source rows zero: {safety.get('zero_source_rows')}; imported data rows: {safety.get('source_data_rows')}",
                   f"- re-decoded: {json.dumps(safety.get('redecoded_files'))}",
                   f"- preamble skipped: {json.dumps(safety.get('preamble_skipped_files'))}; header not recognized: {json.dumps(safety.get('header_not_recognized_files'))}",
                   f"- rows repeated across files: {safety.get('overlapping_rows')}; stale files: {json.dumps(safety.get('stale_files'))}",

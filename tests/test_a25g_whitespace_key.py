@@ -19,8 +19,11 @@ def test_emulated_m_matches_python_norm_output():
     body = g.build_pq_queries("inputs", None)["fxNormOutput"]
     ws = "".join(chr(int(h, 16)) for h in re.findall(r"#\(([0-9A-F]{4})\)", body))
 
+    from a28_key_memu import norm_output, verify_anchors
+    verify_anchors(g.build_pq_queries("inputs", None))
+
     def m(t):
-        return " ".join(x for x in re.split("[" + re.escape(ws) + "]", g.safe_text(t)) if x).upper()[:500]
+        return norm_output(t, ws)
 
     for case in ["a\u00a0b", "  x\t\ty\r\nz ", "FALLBACK: \u201csmart quotes\u201d \u2014 non\u00a0breaking space",
                  "a\u3000b\u2028c\x85d\x1fe", "", "x" * 600]:

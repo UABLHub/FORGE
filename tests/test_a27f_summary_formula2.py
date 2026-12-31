@@ -39,7 +39,11 @@ def test_falls_back_to_formula_without_formula2():
 
 
 def test_version_and_patch_refuses_second_run():
-    assert fl.VERSION == "V25.1 LITE A27F"
+    assert fl.VERSION == "V25.1 LITE A28A"
+    target = ROOT / "src" / "forge_lite.py"
+    before = target.read_bytes()
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "patches" / "a27f_summary_formula2.py"), str(ROOT)],
                        capture_output=True, text=True, timeout=30)
-    assert r.returncode == 1 and "already applied" in r.stderr
+    assert r.returncode == 1 and "a27f refused:" in r.stderr
+    assert "already applied" in r.stderr or "base must be A27E" in r.stderr
+    assert target.read_bytes() == before

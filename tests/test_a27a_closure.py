@@ -124,8 +124,15 @@ def test_check_failing_again_is_open_and_seed_never_drives_status():
     assert "Reopened" not in G.STATUS_VALUES and "Reopened" not in G._DROPDOWN_LISTS["Status"]
     assert "Reopened" not in G.COLOR and "REOPENED" not in G._PAINT_VALUE_COLORS
     assert not any("Reopened" in body for body in Q.values())
-    assert "qry_BaselineSeed" not in Q["qry_CompliancePOAM"]
-    assert "JoinKind.LeftAnti" in Q["qry_ComplianceBaseline"]
+    # A28: the lazy global matcher needs baseline targets, not seed-driven POAM state.
+    q = Q["qry_CompliancePOAM"]
+    assert q.count("qry_BaselineSeed") == 1
+    assert q.count("Seed0") == 2
+    assert "GlobalClaims = if Table.IsEmpty(ActiveManual) then fxA28EmptyMatches() else" in q
+    assert "let B = fxA28BaselineTargets(Src, Seed0)" in q
+    assert "Grouped = fxA28ComplianceTargets(Src)" in q
+    assert "qry_BaselineSeed" not in Q["fxA28ComplianceTargets"]
+    assert "JoinKind.LeftAnti" in Q["fxA28BaselineTargets"]
 
 
 def test_lifecycle_has_no_reopened_input():

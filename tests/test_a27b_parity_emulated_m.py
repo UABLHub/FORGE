@@ -44,13 +44,10 @@ def m_pair_at(t, i):
 
 
 def m_norm_output(s):
-    anchor("fxNormOutput", GUARD.format(v="collapsed", at="499") + " then 499 else 500", "fxAsciiUpper(cut)")
+    from a28_key_memu import norm_output, verify_anchors
+    verify_anchors(Q)
     assert "Character.ToNumber" not in Q["fxNormOutput"]
-    t = u(m_safe_text(s))
-    collapsed = " ".join(p for p in re.split("[" + re.escape(G._A26B_WS) + "]", t) if p)
-    if len(collapsed) > 500:
-        collapsed = collapsed[:499] if m_pair_at(collapsed, 499) else collapsed[:500]
-    return py("".join(chr(ord(c) - 32) if "a" <= c <= "z" else c for c in collapsed))
+    return norm_output(s, G._A26B_WS)
 
 
 def m_title_cut(title):
@@ -73,7 +70,7 @@ def m_cap_text(text):
 
 
 @pytest.mark.parametrize("pos", [496, 497, 498, 499, 500, 501])
-def test_norm_output_cut_guard_matches_python_around_unit_500(pos):
+def test_norm_output_full_evidence_matches_python_around_old_cut(pos):
     s = "a" * pos + EMOJI + "b" * 20
     assert m_norm_output(s) == G.norm_output(s)
 
@@ -401,12 +398,24 @@ def test_baseline_host_list_keeps_the_cap_marker():
 
 
 def test_long_evidence_key_never_empties_the_baseline_evidence_list():
-    """ChatGPT M06: an EvidenceVariantKey longer than the cell limit leaves a marker, not an empty list."""
+    """ChatGPT M06: A28 EV2 preserves full-evidence identity under the cell limit without a cap marker."""
+    import base64
+    from a28_key_memu import digest
     rows = [{"Plugin ID": "1000002", "Plugin Name": "Check", "Family": "Policy Compliance", "Severity": "Info", "IP Address": "10.2.0.1",
              "Plugin Text": "PASSED " + "z" * 30000, "Control Reference": "V-220707", "Compliance Result": "PASSED",
              "SourceFile": "c.csv", "SourcePath": "x", "SourceRow": 2}]
-    data, _ = G.build_lifecycle_tables(G.normalize_rows(rows, {}, {}), [], [])
-    assert data["Compliance Baseline"][0]["EvidenceVariantKeyList"] == "... (+1 more)"
+    norm = G.normalize_rows(rows, {}, {})
+    row = norm[0]
+    # Construct the EV1 envelope independently, then apply the M-port digest;
+    # the workbook cell's hash must cover the entire evidence, not a prefix.
+    parts = [str(row.get(k, "") or "") for k in ("SourceFamily", "Plugin ID", "CVE", "Control Reference", "Host (IP)")]
+    parts.append("PASSED " + "Z" * 30000)
+    ev1 = "EV1." + ".".join(base64.b64encode(x.encode("utf-8")).decode("ascii") for x in parts)
+    expected = "EV2." + digest(ev1)
+    assert len(ev1) > 32767 and len(expected) <= 32767
+    assert row["EvidenceVariantKey"] == expected
+    data, _ = G.build_lifecycle_tables(norm, [], [])
+    assert data["Compliance Baseline"][0]["EvidenceVariantKeyList"] == expected
 
 
 # --------------------------------------------------------------------------- dates (R2 m1), NewWindowDays (R2 m4), CVE (R4 F6)

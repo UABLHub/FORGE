@@ -116,6 +116,7 @@ def test_raw_source_zero_is_hard_when_build_saw_files_even_if_python_predicts_ze
     r.setdefault("build_input_safety", {})["input_files"] = 3
     for ph in gate.PHASES:
         r["native_health_by_phase"][ph]["qry_RawSource"]["rows"] = 0
+        r["native_health_by_phase"][ph]["qry_RawSource"]["source_data_rows"] = 0
         if ph == gate.PHASES[2]:
             r["tests"][ph]["counts"]["qry_RawSource"] = 0
         else:
@@ -126,3 +127,5 @@ def test_raw_source_zero_is_hard_when_build_saw_files_even_if_python_predicts_ze
     r2["build_input_safety"]["input_files"] = 0
     res2 = gate.verdict(r2, exp, 180, 2400, gate.A24_ORDER, gate.CONNECTION_ONLY, strict_phase=True)
     assert not any("nonempty when the build saw input files" in c["check"] for c in gate.hard_failures(res2))
+    assert all(any(f"native Raw Source contains at least one imported data row ({ph})" == c["check"]
+                   for c in gate.hard_failures(res2)) for ph in gate.PHASES)
