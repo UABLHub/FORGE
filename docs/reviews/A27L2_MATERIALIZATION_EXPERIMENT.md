@@ -1,5 +1,7 @@
 # A27L2 — isolated materialization experiment (HOLD for native A/B)
 
+Workbook version: **V25.1 LITE A27LA** (the isolated A27L2 experiment; the existing gate requires an alphabetic suffix).
+
 **Do not bundle this with A27L signal-scan changes or merge it before a measured native pass.** The A25E column-wise rewrite was withdrawn after a roughly 13x slowdown in Excel. Static syntax and a smaller number of M operators cannot establish an engine speedup.
 
 ## Prototype and static evidence
