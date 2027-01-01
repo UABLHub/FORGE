@@ -109,3 +109,21 @@ def test_color_maps_and_worksheet_severity_cf_match_and_config_is_not_editable_s
         assert "not a setting" in cfg["InputFolder (set in Power Query)"]
     finally:
         wb.close()
+
+
+@pytest.mark.parametrize("windows_path, expected", [
+    ("C:/ACAS/Run01", r"C:\ACAS\Run01"),
+    ("//server/share/ACAS/Run01", r"\\server\share\ACAS\Run01"),
+])
+def test_windows_parameter_default_canonicalizes_forward_slash_path(windows_path, expected):
+    # Path(args.input_dir).resolve() is a WindowsPath on the native builder.
+    # PureWindowsPath exercises that same native string representation on Linux too.
+    import os
+    from pathlib import Path
+    path = Path(windows_path) if os.name == "nt" else PureWindowsPath(windows_path)
+    assert str(path) == expected
+    queries = G.build_pq_queries(path)
+    assert queries["pInputFolder"] == '"' + expected + '"' + G._A27J_PARAMETER_META
+    assert "/" not in queries["pInputFolder"].split('"')[1]
+    assert "Folder.Files(pInputFolder)" in queries["qry_RawSource"]
+    assert expected not in queries["qry_RawSource"]
