@@ -3589,10 +3589,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A27L'
-BUILD_NAME = 'FORGE Lite V25.1 A27L - prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; named diagnostic signal scans (native A/B required)'
+VERSION = 'V25.1 LITE A27LB'
+BUILD_NAME = 'FORGE Lite V25.1 A27LB - prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source wide buffer removed for isolated experiment; named diagnostic signal scans (native A/B required)'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A27L'
+DISPLAY_VERSION = 'V25.1 A27LB'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline', 'Needs Classification']  # a26b (D3): Needs Classification is visible
 HIDDEN_SHEETS = ['Executive Summary Source', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -8978,9 +8978,24 @@ def _a27l_signal_queries(q: Dict[str, str]) -> Dict[str, str]:
     return q
 
 
+def _a27l3_narrow_buffer_queries(q: Dict[str, str]) -> Dict[str, str]:
+    # A27L3 EXPERIMENT ONLY: remove the all-row, evidence-bearing normalization
+    # buffer. Keep Make, Table.FromRecords, downstream filters and group-level
+    # Manual State/identity buffers unchanged as an independent native A/B.
+    n = q['qry_NormalizedSource']
+    q['qry_NormalizedSource'] = _a27b_sub(
+        n,
+        '    Normalized = Table.FromRecords(List.Transform(Records, each Make(_))),\n'
+        '    Buffered = Table.Buffer(Normalized)\nin Buffered',
+        '    Normalized = Table.FromRecords(List.Transform(Records, each Make(_)))\nin Normalized',
+        'qry_NormalizedSource (A27L3 buffer-only experiment)',
+    )
+    return q
+
+
 def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
     q = _a27j_info_vulnerability(_a27j_raw_parameter(_a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book))), input_dir))
-    q = _a27l_signal_queries(_a27j_cve_queries(q))
+    q = _a27l3_narrow_buffer_queries(_a27l_signal_queries(_a27j_cve_queries(q)))
     defects = [f'{name}: {err}' for name, body in q.items() for err in _m_balance_errors(body)]
     if defects:
         raise RuntimeError('a27b: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))
