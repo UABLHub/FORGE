@@ -56,7 +56,7 @@ EMASS_HEADERS = ['System Vulnerability ID', 'Plugin ID', 'CCI Reference', 'Vulne
 FINDING_HISTORY_HEADERS = ['RunID', 'Environment', 'ArchiveRunDate', 'LifecycleState', 'SourceFamily', 'FindingKey', 'POAMRowKey', 'EvidenceVariantKey', 'Plugin ID', 'CVE', 'Control Reference', 'Compliance Title', 'Synopsis', 'Status', 'Justification', 'SLAStatus', 'Host (IP)', 'SourceFile']
 RUN_COMPARISON_HEADERS = ['FindingKey', 'POAMRowKey', 'PreviousStatus', 'CurrentStatus', 'PreviousLifecycle', 'CurrentLifecycle', 'VarianceAnalysis', 'PriorRunID', 'CurrentRunID']
 MANUAL_STATE_HEADERS = ['FindingKey', 'POAMRowKey', 'EvidenceVariantKeyList', 'ManualStateKey', 'Status', 'Justification', 'AssignedTo', 'Milestones and Updates', 'Admin Comments/Evidence', 'ActualCompletionDate', 'TargetCompletion', 'LastModified', 'ManualSource', 'CapturedAt', 'Host (IP)']
-COLOR = {'Critical': ('C00000', 'FFFFFF'), 'High': ('C00000', 'FFFFFF'), 'Medium': ('FFC000', '000000'), 'Low': ('70AD47', '000000'), 'Info': ('9DC3E6', '000000'), 'Unknown': ('A6A6A6', '000000'), 'CAT I': ('C00000', 'FFFFFF'), 'CAT II': ('FFC000', '000000'), 'CAT III': ('70AD47', '000000'), 'Open (New)': ('C00000', 'FFFFFF'), 'Open': ('C00000', 'FFFFFF'), 'In Progress': ('FFC000', '000000'), 'Closed': ('70AD47', '000000'), 'OVERDUE': ('800000', 'FFFFFF'), 'Due Soon': ('C00000', 'FFFFFF'), 'Near Due': ('FFC000', '000000'), 'On Track': ('70AD47', '000000'), 'No Due Date': ('A6A6A6', '000000'), 'Closed': ('70AD47', '000000'), 'PASSED': ('70AD47', '000000'), 'False Positive': ('9DC3E6', '000000'), 'Operational Requirement': ('B4C6E7', '000000'), 'Technical Dependency': ('7030A0', 'FFFFFF'), 'Accepted Risk': ('5B9BD5', 'FFFFFF'), 'Compensating Control': ('8064A2', 'FFFFFF'), 'Not Applicable': ('D9D9D9', '000000'), 'Risk Adjusted': ('F4B183', '000000'), 'New': ('C00000', 'FFFFFF'), 'Continuing': ('5B9BD5', 'FFFFFF'), 'Reopened': ('7030A0', 'FFFFFF'), 'Closed Candidate': ('70AD47', '000000'), 'Absent This Run': ('A6A6A6', '000000')}
+COLOR = {'Critical': ('C00000', 'FFFFFF'), 'High': ('ED7D31', '000000'), 'Medium': ('FFC000', '000000'), 'Low': ('70AD47', '000000'), 'Info': ('9DC3E6', '000000'), 'Unknown': ('A6A6A6', '000000'), 'CAT I': ('C00000', 'FFFFFF'), 'CAT II': ('FFC000', '000000'), 'CAT III': ('70AD47', '000000'), 'Open (New)': ('C00000', 'FFFFFF'), 'Open': ('C00000', 'FFFFFF'), 'In Progress': ('FFC000', '000000'), 'Closed': ('70AD47', '000000'), 'OVERDUE': ('800000', 'FFFFFF'), 'Due Soon': ('C00000', 'FFFFFF'), 'Near Due': ('FFC000', '000000'), 'On Track': ('70AD47', '000000'), 'No Due Date': ('A6A6A6', '000000'), 'Closed': ('70AD47', '000000'), 'PASSED': ('70AD47', '000000'), 'False Positive': ('9DC3E6', '000000'), 'Operational Requirement': ('B4C6E7', '000000'), 'Technical Dependency': ('7030A0', 'FFFFFF'), 'Accepted Risk': ('5B9BD5', 'FFFFFF'), 'Compensating Control': ('8064A2', 'FFFFFF'), 'Not Applicable': ('D9D9D9', '000000'), 'Risk Adjusted': ('F4B183', '000000'), 'New': ('C00000', 'FFFFFF'), 'Continuing': ('5B9BD5', 'FFFFFF'), 'Reopened': ('7030A0', 'FFFFFF'), 'Closed Candidate': ('70AD47', '000000'), 'Absent This Run': ('A6A6A6', '000000')}
 
 def safe_text(v: Any) -> str:
     if v is None:
@@ -943,6 +943,8 @@ def aggregate(rows: List[Dict[str, Any]], headers: List[str], prefix: str) -> Li
         row.update({'POAM ID': f'{prefix}{idx:05d}', 'Plugin ID': first.get('Plugin ID', ''), 'CVE': first.get('CVE', ''), 'Control Reference': first.get('Control Reference', ''), 'Compliance Title': first.get('Compliance Title', ''), 'Primary Route': first.get('SourceFamily', ''), 'Database Technology': first.get('Database Technology', ''), 'Database Name': first.get('Database Name', ''), 'Database Instance': first.get('Database Instance', ''), 'Synopsis': first.get('Synopsis', ''), 'Plugin Output': first.get('Plugin Output', ''), 'Plugin Output / Evidence': first.get('Plugin Output / Evidence', ''), 'Vulnerability Id': first.get('Vulnerability Id', ''), 'Severity': first.get('Severity', ''), 'CAT': best_cat, 'CAT Source Field': best_cat_field, 'CAT Source Value': best_cat_value, 'Cross Reference': cross_ref, 'Scanner Result': scanner_result, 'Scanner Result Validation': scanner_validation, 'RemediationSteps': first.get('RemediationSteps', ''), 'AssignedTo': first.get('AssignedTo', ''), 'Status': first.get('Status', ''), 'Justification': first.get('Justification', ''), 'Milestones and Updates': first.get('Milestones and Updates', ''), 'Host (IP)': hosts, 'TargetCompletion': first.get('TargetCompletion', ''), 'LastModified': first.get('LastModified', ''), 'DueDate': first.get('DueDate', ''), 'SLAStatus': first.get('SLAStatus', ''), 'ActualCompletionDate': first.get('ActualCompletionDate', ''), 'Admin Comments/Evidence': first.get('Admin Comments/Evidence', ''), 'FindingKey': first.get('FindingKey', ''), 'POAMRowKey': first.get('POAMRowKey', ''), 'EvidenceVariantKeyList': evs, 'SourceRowCount': len(grp), 'LifecycleState': first.get('LifecycleState', '')})
         if 'Flags' in headers:  # a26b
             row['Flags'] = _a26b_split_join(g.get('Flags') for g in grp)
+        if 'Referenced CVEs' in headers:  # a27j: union across hosts sharing the finding/evidence key
+            row['Referenced CVEs'], row['CVE Source'] = _a27j_cve_group(grp)
         out.append(row)
     return out
 
@@ -1379,7 +1381,7 @@ def _colorref(rgb_hex: int) -> int:
 
 
 _PAINT_VALUE_COLORS = {
-    "CRITICAL": (0xC00000, 0xFFFFFF), "HIGH": (0xC00000, 0xFFFFFF), "CAT I": (0xC00000, 0xFFFFFF),
+    "CRITICAL": (0xC00000, 0xFFFFFF), "HIGH": (0xED7D31, 0x000000), "CAT I": (0xC00000, 0xFFFFFF),
     "OPEN": (0xC00000, 0xFFFFFF), "OPEN (NEW)": (0xC00000, 0xFFFFFF), "DUE SOON": (0xC00000, 0xFFFFFF),
     "OVERDUE": (0x800000, 0xFFFFFF),
     "MEDIUM": (0xFFC000, 0x000000), "CAT II": (0xFFC000, 0x000000), "IN PROGRESS": (0xFFC000, 0x000000), "NEAR DUE": (0xFFC000, 0x000000),
@@ -2418,8 +2420,13 @@ def merge_baseline_rows(seed_rows: List[Dict[str, Any]], current_rows: List[Dict
         row['Justification'] = first('Justification') or 'PASSED'
         row['Host (IP)'] = _a26b_split_join(r.get('Host (IP)') for r in rows)
         row['EvidenceVariantKeyList'] = _a26b_split_join(r.get('EvidenceVariantKeyList') for r in rows)
+        row['Referenced CVEs'], row['CVE Source'] = _a27j_cve_group(rows)
         counts = [n for n in (_a26b_num(r.get('SourceRowCount')) for r in rows) if n is not None]
         row['SourceRowCount'] = sum(counts) if counts else ''
+        # a27j: the live routing residual counts CURRENT imported records, not carryover
+        # seed counts (including any previously recorded CurrentSourceRowCount).
+        row['CurrentSourceRowCount'] = sum(
+            n for n in (_a26b_num(r.get('SourceRowCount')) for r in current) if n is not None)
         out.append(row)
     return out
 
@@ -2901,8 +2908,8 @@ def _create_base_workbook_mature_base(data: Dict[str, List[Dict[str, Any]]], man
     clear_and_write_sheet(wb['Baseline Seed'], BASELINE_HEADERS, baseline_seed or [], 'tblBaselineSeed')
     clear_and_write_sheet(wb['Vulnerability Repository'], [h for h in VULN_HEADERS if h != 'Flags'], [], 'tblVulnerabilityRepository')  # a26b
     clear_and_write_sheet(wb['Manual State'], MANUAL_STATE_HEADERS, manual if isinstance(manual, list) else list(manual.values()), 'tblManualState')
-    clear_and_write_sheet(wb['Lite Config'], ['Parameter', 'Value'], [{'Parameter': 'RunID', 'Value': run_id}, {'Parameter': 'Environment', 'Value': environment}, {'Parameter': 'InputFolder', 'Value': str(Path(getattr(sys.modules.get('__main__'), 'FORGE_INPUT_DIR', '')))}, {'Parameter': 'Mode', 'Value': f'FORGE Lite {DISPLAY_VERSION}'}], 'tblParameters')
-    clear_and_write_sheet(wb['Raw Source'], ['Note'], [{'Note': 'Raw Source is loaded by Power Query Folder.Files(InputFolder).'}], 'tblRawSource')
+    clear_and_write_sheet(wb['Lite Config'], ['Parameter', 'Value'], [{'Parameter': 'RunID', 'Value': run_id}, {'Parameter': 'Environment', 'Value': environment}, {'Parameter': 'InputFolder (set in Power Query)', 'Value': 'Edit pInputFolder in Power Query Editor > Home > Manage Parameters; this worksheet row is not a setting.'}, {'Parameter': 'Mode', 'Value': f'FORGE Lite {DISPLAY_VERSION}'}], 'tblParameters')
+    clear_and_write_sheet(wb['Raw Source'], ['Note'], [{'Note': 'Raw Source is loaded by Power Query Folder.Files(pInputFolder). Change pInputFolder in Manage Parameters.'}], 'tblRawSource')
     clear_and_write_sheet(wb['Normalized Source'], ['Note'], [{'Note': 'Normalized Source is a PQ transformation of Raw Source.'}], 'tblNormalizedSource')
     color_rows = []
     for group, values in [('Status', STATUS_VALUES), ('Justification', JUSTIFICATION_VALUES), ('Severity', SEVERITY_VALUES), ('CAT', CAT_VALUES), ('SLAStatus', SLA_VALUES)]:
@@ -2936,9 +2943,6 @@ def _build_static_workbook_mature_base(args) -> Tuple[Path, Dict[str, Any]]:
     # a26c: IDs, lifecycle Status, closures and the Manual State reattach in one pass (both lanes' rules).
     data, migrated_manual_state = build_lifecycle_tables(norm, baseline_seed, prior_manual_state)
     wb = create_base_workbook(data, manifest, migrated_manual_state, args.run_id, args.environment, safe_text(getattr(args, 'system_owner', '')), safe_text(getattr(args, 'isso_issm', '')), baseline_seed)
-    for r in range(2, wb['Lite Config'].max_row + 1):
-        if safe_text(wb['Lite Config'].cell(r, 1).value) == 'InputFolder':
-            wb['Lite Config'].cell(r, 2).value = str(input_dir)
     stamp = dt.datetime.now().strftime('%Y%m%d-%H%M%S')
     stage_root = Path(tempfile.gettempdir()) / 'FORGE_LITE_V25_RC2_STAGE' / f'{args.run_id}_{stamp}_{os.getpid()}'
     stage_root.mkdir(parents=True, exist_ok=True)
@@ -3181,7 +3185,7 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
     rows = _normalize_rows_mature_base(raw_rows, manual, prev_history)
     out: List[Dict[str, Any]] = []
     for rr, row in zip(raw_rows, rows):
-        cve = _a26b_cve_from_row(rr)  # a26b: normalized CVE list (fxCVEList)
+        cve, referenced_cves, cve_source = _a27j_cve_from_row(rr)
         plugin = normalize_plugin_id(get_first(rr, 'Plugin ID', 'Plugin', 'Plugin_ID', 'PluginID', 'ACAS Plugin ID', 'Nessus Plugin ID', 'Tenable Plugin ID', 'QID', 'Scanner Finding ID'))  # a26b: M plugin0 (no Finding ID / Name fallback)
         control = _v25_extract_control(get_first(rr, 'Control Reference', 'Rule ID', 'STIG ID', 'CCI', 'CCI ID', 'Control ID', 'Control Number', 'Vuln ID', 'Requirement ID', 'Check ID', 'Rule_ID', 'Stigid', 'Vuln_ID'), get_first(rr, 'Cross References', 'CrossReferences', 'CCI Reference', 'References', 'Ref', 'Security Control'), get_first(rr, 'Plugin Output', 'Plugin Text', 'Evidence', 'Output', 'Finding Details', 'Actual Value'), get_first(rr, 'Synopsis', 'Plugin Name', 'Name', 'Description', 'Check Text'))
         remediation = safe_text(row.get('RemediationSteps')) or get_first(rr, 'Solution', 'Recommendation', 'Mitigation', 'Fix Text', 'STIG Fix Text', 'Remediation')
@@ -3191,6 +3195,8 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
         cls = _a26b_unclassified_reroute(_v25_classify_raw(rr, sev, cve, control, plugin, remediation), sev, plugin, cve, rr)  # a27b: D3 table
         row.update(cls)
         row['CVE'] = cve
+        row['Referenced CVEs'] = referenced_cves
+        row['CVE Source'] = cve_source
         row['Plugin ID'] = plugin or (_v25_explicit_app_id(rr) if cls['SourceFamily'] == 'Application' else '') or cve
         row['Control Reference'] = control
         row['Vulnerability Id'] = _v25_explicit_app_id(rr) if cls['SourceFamily'] == 'Application' else ''
@@ -3237,8 +3243,7 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
             else:
                 row['Status'] = 'Open (New)'
             row['ExpectedRoute'] = 'Compliance Baseline' if is_base else 'Compliance POAM'
-        elif row['SourceFamily'] == 'Vulnerability':
-            row['ExpectedRoute'] = 'Vulnerability POAM'
+        # Preserve A27J informational routing from classification (do not overwrite it).
         elif row['SourceFamily'] == 'Application':
             row['ExpectedRoute'] = 'Application POAM'
         due = due_date(row.get('First Observed'), sev, row['SourceFamily'], row.get('CAT', ''))
@@ -3395,7 +3400,7 @@ def _build_pq_queries_v25_engine(input_dir: Path, baseline_book: Optional[Path]=
     q['fxValidControlReference'] = '(value as any) as text =>\nlet\n    txt = fxSafeText(value),\n    parts = List.Select(Text.SplitAny(txt, " ,;#[]{}<>|" & Character.FromNumber(34) & Character.FromNumber(39) & "#(cr)#(lf)#(tab)"), each fxSafeText(_) <> ""),\n    prefixes = {"AC","AT","AU","CA","CM","CP","IA","IR","MA","MP","PE","PL","PM","PS","PT","RA","SA","SC","SI","SR"},\n    IsDigits = (s as text) as logical => s <> "" and Text.Select(s, {"0".."9"}) = s,\n    IsValid = (t as text) as logical =>\n        let\n            u = Text.Upper(Text.Trim(t)),\n            cciTail = if Text.StartsWith(u,"CCI-") then Text.Range(u,4) else "",\n            vTail = if Text.StartsWith(u,"V-") then Text.Range(u,2) else "",\n            dash = Text.PositionOf(u,"-",Occurrence.First),\n            pfx = if dash > 0 then Text.Start(u,dash) else "",\n            rest = if dash > 0 then Text.Range(u,dash+1) else "",\n            nistDigits = Text.Select(rest,{"0".."9"}),\n            valid =\n                (Text.StartsWith(u,"CCI-") and IsDigits(cciTail) and Text.Length(cciTail) >= 4)\n                or Text.StartsWith(u,"SV-")\n                or (Text.StartsWith(u,"V-") and IsDigits(vTail) and Text.Length(vTail) >= 4)\n                or Text.StartsWith(u,"SRG-")\n                or Text.StartsWith(u,"SQL")\n                or (Text.StartsWith(u,"O") and Text.Contains(u,"C-"))\n                or Text.StartsWith(u,"NOCCE:")\n                or (List.Contains(prefixes,pfx) and nistDigits <> "")\n        in valid,\n    hits = List.Select(parts, each IsValid(_)),\n    out = if List.Count(hits) > 0 then hits{0} else ""\nin out'
     q['fxParseControlReference'] = '(r as record, rawControl as any) as text =>\nlet\n    direct = fxValidControlReference(rawControl),\n    cross = fxFirstField(r, {"Cross References","CrossReferences","CCI Reference","References","Ref","Security Control"}),\n    fieldsText = Text.Combine({cross, fxFirstField(r,{"Plugin Output","Plugin Text","Evidence","Output","Finding Details","Actual Value"}), fxFirstField(r,{"Synopsis","Plugin Name","Name","Description","Check Text"})}, " "),\n    parsed = if direct <> "" then direct else fxValidControlReference(fieldsText)\nin parsed'
     q['fxDetectProvenance'] = '(r as record) as text =>\nlet\n    names = List.Transform(Record.FieldNames(r), each Text.Upper(Text.Trim(_))),\n    HasName = (n as text) as logical => List.Contains(names, Text.Upper(n)),\n    provText = Text.Upper(Text.Combine({\n        fxFirstField(r,{"SourceFile"}), fxFirstField(r,{"SourcePath"}),\n        fxFirstField(r,{"Scanner","Scanner Name","Tool","Product"}),\n        fxFirstField(r,{"Scan Type","ScanType","Type","Report Type"}),\n        fxFirstField(r,{"Policy","Policy Name","Profile","Benchmark"}),\n        fxFirstField(r,{"Source Family","SourceFamily","Scan Family"})\n    }, " ")),\n    CompHints = {"STIG","SCAP","CKL","XCCDF","COMPLIANCE","BENCHMARK","SECURITY CONTENT AUTOMATION","SCC"},\n    AppHints = {"SAST","DAST","IAST","XAST","APPSEC","APPLICATION SECURITY","WEB APPLICATION SCAN","WEB APP SCAN","SOFTWARE COMPOSITION ANALYSIS","DEPENDENCY SCAN","SCA SCAN","SNYK","CHECKMARX","FORTIFY","VERACODE","SEMGREP","BURP","OWASP ZAP","ACUNETIX","INVICTI","SONARQUBE","DEPENDABOT","TRIVY","GRYPE","ANCHORE","CONTAINER SCAN","IMAGE SCAN","REGISTRY SCAN","AWS INSPECTOR","AMAZON INSPECTOR"},\n    VulnHints = {"ACAS","NESSUS","TENABLE.SC","TENABLE SC","SECURITYCENTER","QUALYS VM","QUALYS VULNERABILITY","INSIGHTVM","NEXPOSE","OPENVAS","GREENBONE","VULNERABILITY SCAN","VULN SCAN"},\n    HasAny = (vals as list) as logical => List.AnyTrue(List.Transform(vals, each Text.Contains(provText, Text.Upper(_)))),\n    compSchema = List.Count(List.Select({"COMPLIANCE RESULT","RULE TITLE","STIG RULE TITLE","CHECK TEXT","FIX TEXT","STIG ID","CCI","CCI ID","XCCDF RESULT"}, each HasName(_))),\n    appSchema = List.Count(List.Select({"PROJECT","PROJECT NAME","REPOSITORY","REPO","CODE LOCATION","LINE NUMBER","ENDPOINT","APPLICATION URL","CWE","PACKAGE NAME"}, each HasName(_))),\n    vulnSchema = (HasName("PLUGIN ID") or HasName("PLUGIN_ID") or HasName("NESSUS PLUGIN ID")) and (HasName("PLUGIN OUTPUT") or HasName("RISK FACTOR") or HasName("SEVERITY") or HasName("SOLUTION")),\n    out = if HasAny(CompHints) then "Compliance"\n          else if HasAny(AppHints) then "Application Security"\n          else if HasAny(VulnHints) then "Vulnerability Scanner"\n          else if compSchema >= 2 then "Compliance"\n          else if appSchema >= 2 and (HasName("PROJECT") or HasName("REPOSITORY") or HasName("APPLICATION URL") or HasName("CODE LOCATION") or HasName("CWE")) then "Application Security"\n          else if vulnSchema then "Vulnerability Scanner"\n          else "Unknown"\nin out'
-    q['qry_Parameters'] = f'let\n    Fallback = #table({{"Parameter","Value"}}, {{{{"InputFolder","{folder}"}},{{"GeneratedBy","{VERSION}"}}}}),\n    Current = try Excel.CurrentWorkbook(){{[Name="tblParameters"]}}[Content] otherwise Fallback,\n    Output = if Table.RowCount(Current)=0 then Fallback else Current\nin Output'
+    q['qry_Parameters'] = f'let\n    Fallback = #table({{"Parameter","Value"}}, {{{{"GeneratedBy","{VERSION}"}}}}),\n    Current = try Excel.CurrentWorkbook(){{[Name="tblParameters"]}}[Content] otherwise Fallback,\n    Output = if Table.RowCount(Current)=0 then Fallback else Current\nin Output'
     q['qry_RawSource'] = f'let\n    Params = try qry_Parameters otherwise #table({{"Parameter","Value"}}, {{{{"InputFolder","{folder}"}}}}),\n    InputFolder = try Text.From(Params{{[Parameter="InputFolder"]}}[Value]) otherwise "{folder}",\n    Files = Folder.Files(InputFolder),\n    Filtered = Table.SelectRows(Files, each List.Contains({{".csv",".txt"}}, Text.Lower([Extension])) and not Text.StartsWith([Name], "~$")),\n    SortKey = (f as record) as text => Text.Replace(f[#"Folder Path"] & f[Name], Character.FromNumber(92), "/"),\n    Sorted = List.Sort(Table.ToRecords(Filtered), (a,b) => Comparer.Ordinal(SortKey(a),SortKey(b))),\n    PathWithoutTrailingSeparator = (p as text) as text => if Text.Length(p)<=3 then p else Text.TrimEnd(p, {{Character.FromNumber(92), "/"}}),\n    ErrorRow = (name as text, folderPath as text, message as text) as table => #table({{"SourceFile","SourcePath","ImportStatus","ImportError","SourceRow"}}, {{{{name,PathWithoutTrailingSeparator(folderPath),"ERROR",message,1}}}}),\n    ParseOne = (content as binary, name as text, folderPath as text) as table =>\n        let\n            parsed = try Table.PromoteHeaders(Csv.Document(content, [Delimiter=",", Encoding=65001, QuoteStyle=QuoteStyle.Csv]), [PromoteAllScalars=true]),\n            result = if parsed[HasError] then ErrorRow(name,folderPath,"Csv.Document failed") else\n                let\n                    withFile = Table.AddColumn(parsed[Value], "SourceFile", each name, type text),\n                    withPath = Table.AddColumn(withFile, "SourcePath", each PathWithoutTrailingSeparator(folderPath), type text),\n                    withStatus = Table.AddColumn(withPath, "ImportStatus", each "Imported", type text),\n                    withSourceRow = Table.AddIndexColumn(withStatus, "SourceRow", 2, 1, Int64.Type)\n                in withSourceRow\n        in result,\n    Dedup = List.Accumulate(Sorted, [Seen={{}}, Tables={{}}], (state, f) =>\n        let\n            snapshot = try Binary.Buffer(f[Content]),\n            next = if snapshot[HasError] then [Seen=state[Seen], Tables=state[Tables] & {{ErrorRow(f[Name],f[#"Folder Path"],"File read failed")}}]\n                else let bin = snapshot[Value], len = Binary.Length(bin)\n                     in if List.AnyTrue(List.Transform(state[Seen], each _[Len] = len and _[Bin] = bin)) then state\n                        else [Seen=state[Seen] & {{[Len=len, Bin=bin]}}, Tables=state[Tables] & {{ParseOne(snapshot[Value],f[Name],f[#"Folder Path"])}}]\n        in next),\n    Combined = if List.IsEmpty(Dedup[Tables]) then #table({{"SourceFile","SourcePath","ImportStatus","SourceRow"}}, {{}}) else Table.Combine(Dedup[Tables])\nin Combined'
     q['qry_NormalizedSource'] = 'let\n    Src = qry_RawSource,\n    Records = Table.ToRecords(Src),\n    Make = (r as record) as record =>\n        let\n            provenance = fxDetectProvenance(r),\n            allTextValues = List.Select(List.Transform(Record.FieldValues(r), each fxSafeText(_)), each _ <> ""),\n            allText = Text.Upper(Text.Start(Text.Combine(allTextValues, " "), 3000)),\n            cve0 = fxFirstField(r,{"CVE","CVE ID","CVE_ID"}),\n            cve = if cve0 <> "" then fxFirstCVE(cve0) else fxFirstCVE(Text.Combine({fxFirstField(r,{"Name","Title","Finding ID","Cross References"}), fxFirstField(r,{"Description","Plugin Output"})}," ")),\n            rawControl = fxFirstField(r,{"Control Reference","Rule ID","STIG ID","CCI","CCI ID","Control ID","Control Number","Vuln ID","Requirement ID","Check ID","Rule_ID","Stigid","Vuln_ID"}),\n            control = fxParseControlReference(r, rawControl),\n            plugin0 = fxNormalizePluginID(fxFirstField(r,{"Plugin ID","Plugin","Plugin_ID","PluginID","ACAS Plugin ID","Nessus Plugin ID","Tenable Plugin ID","QID","Scanner Finding ID"})),\n            appId0 = fxFirstField(r,{"Vulnerability Id","Vulnerability ID","Issue ID","Finding ID","Scanner Finding ID","Rule Key","Alert ID","Result ID"}),\n            appId = if appId0 <> "" and not Text.StartsWith(Text.Upper(appId0),"CVE-") then appId0 else "",\n            title0 = fxFirstField(r,{"Rule Title","STIG Rule Title","Control Title","Check Title","Requirement","Plugin Name","Synopsis","Name","Title"}),\n            synopsis0 = fxFirstField(r,{"Synopsis","Plugin Name","Description","Finding Details","Title","Name"}),\n            synopsis = if Text.StartsWith(Text.Upper(synopsis0),"CVE-") and fxFirstField(r,{"Description","Finding Details"}) <> "" then fxFirstField(r,{"Description","Finding Details"}) else synopsis0,\n            output = fxFirstField(r,{"Plugin Output","Plugin Text","Evidence","Output","Finding Details","Actual Value","Details"}),\n            remed0 = fxFirstField(r,{"RemediationSteps","Remediation Steps","Solution","Recommendation","Mitigation","Fix Text","STIG Fix Text","Fix","Remediation"}),\n            fixedIn = fxFirstField(r,{"Fixed in","Fixed In","Fixed Version"}),\n            remed = if remed0 <> "" then remed0 else if fixedIn <> "" then "Upgrade/remediate to fixed version: " & fixedIn else "",\n            host = fxFirstField(r,{"Host","Hostname","DNS Name","Asset","NetBIOS Name"}),\n            ip = fxFirstField(r,{"IP","IP Address","Host IP","IPv4"}),\n            hostip = if host<>"" and ip<>"" then host & " (" & ip & ")" else if host<>"" then host else ip,\n            port = fxFirstField(r,{"Port","Port Number","Port_Number"}),\n            proto = fxFirstField(r,{"Protocol","Transport","Transport Protocol"}),\n            sev0 = fxFirstField(r,{"Severity","Risk","Risk Factor"}),\n            cat0 = fxFirstField(r,{"CAT","Category","Severity Category"}),\n            sev = fxNormalizeSeverity(sev0),\n            catInfo = fxExtractCAT(r),\n            cat = catInfo[CAT],\n            catSourceField = catInfo[CATSourceField],\n            catSourceValue = catInfo[CATSourceValue],\n            crossRef = fxFirstField(r,{"Cross References","CrossReferences","References","Reference","STIG Reference"}),\n            status = fxNormalizeStatus(fxFirstField(r,{"Status","Compliance Result","Result","State"})),\n            rawJust = fxFirstField(r,{"Justification","Exception","Risk Acceptance"}),\n            rawResultUpper = Text.Upper(fxSafeText(fxFirstField(r,{"Status","Compliance Result","Result","State"}))),\n            complianceResult = if sev="Low" or sev="Info" then "Passed" else if sev="Medium" then "Manual" else if sev="High" or sev="Critical" then "Failed" else "NeedsReview",\n            resultAgrees = if complianceResult="Passed" then List.Contains({"PASS","PASSED","SATISFIED","COMPLIANT"},rawResultUpper) else if complianceResult="Manual" then List.Contains({"MANUAL","WARN","WARNING","REVIEW","INFORMATIONAL"},rawResultUpper) else if complianceResult="Failed" then List.Contains({"FAIL","FAILED","FAILURE","NONCOMPLIANT","NON-COMPLIANT","NON COMPLIANT","NOT COMPLIANT","UNSATISFIED","NOT SATISFIED","OPEN","OPEN (NEW)"},rawResultUpper) else true,\n            resultValidation = if rawResultUpper="" then "DERIVED_FROM_SEVERITY" else if resultAgrees then "PASS" else "CONFLICT",\n            complianceStatusOut = if complianceResult="Passed" and resultValidation<>"CONFLICT" then "Closed" else "Open (New)",\n            complianceJustificationOut = if complianceResult="Passed" and resultValidation<>"CONFLICT" then "PASSED" else fxSafeText(rawJust),\n            riskRaw = fxFirstField(r,{"Risk","Risk Factor","CVSS","CVSS Score","Exploit Available"}),\n            complianceResultRawProbe = fxFirstField(r,{"Compliance Result","XCCDF Result","Result"}),\n            actionable = List.Contains({"Critical","High","Medium","Low"},sev),\n            compSignal = control<>"" or (provenance="Compliance" and (complianceResultRawProbe<>"" or title0<>"")),\n            pkgSchema = fxFirstField(r,{"Vulnerable package","Vulnerable Package","Package","Package Name","Affected Package"})<>"",\n            fixSchema = fxFirstField(r,{"Fixed in","Fixed In","Fix available","Fix Available","Exploit available","Exploit Available"})<>"",\n            appSignal = provenance="Application Security" or (pkgSchema and fixSchema),\n            vulnSignal = cve<>"" or (actionable and (plugin0<>"" or title0<>"") and (provenance="Vulnerability Scanner" or riskRaw<>"")),\n            signalCount = List.Count(List.Select({vulnSignal,compSignal,appSignal}, each _ = true)),\n            family = if pkgSchema and fixSchema and not compSignal then "Application"\n                     else if provenance="Compliance" then "Compliance"\n                     else if provenance="Application Security" then "Application"\n                     else if provenance="Vulnerability Scanner" then if vulnSignal then "Vulnerability" else "Informational"\n                     else if signalCount > 1 then "Unknown"\n                     else if compSignal then "Compliance"\n                     else if appSignal then "Application"\n                     else if vulnSignal then "Vulnerability"\n                     else if actionable and (plugin0<>"" or appId<>"" or title0<>"") then "Unknown"\n                     else "Informational",\n            findingType = if family="Vulnerability" then "Vulnerability" else if family="Compliance" then "Compliance" else if family="Application" then "Application" else if family="Informational" then "Informational" else "Unknown",\n            confidence = if provenance<>"Unknown" then "High" else if List.Contains({"Vulnerability","Compliance","Application"},family) then "Medium" else "Low",\n            routeStatus = if family="Unknown" then "Needs Classification" else if family="Informational" then "Informational Only" else "Routed",\n            routeReason = if provenance="Compliance" then "Recognized compliance provenance/schema"\n                          else if provenance="Application Security" then "Recognized AppSec/AST provenance/schema"\n                          else if provenance="Vulnerability Scanner" and family="Vulnerability" then "Recognized vulnerability-scan provenance with vulnerability properties"\n                          else if provenance="Vulnerability Scanner" then "Scanner informational/enumeration row without vulnerability properties"\n                          else if signalCount>1 then "Conflicting finding-type evidence with unknown provenance"\n                          else if family="Compliance" then "Unknown provenance; valid compliance properties established route"\n                          else if family="Vulnerability" then "Unknown provenance; vulnerability properties established route"\n                          else if family="Application" then "Unknown provenance; AppSec-native properties established route"\n                          else if family="Unknown" then "Actionable finding retained for classification; family not proven"\n                          else "No actionable vulnerability/compliance/AppSec route established",\n            expected0 = if family="Vulnerability" then "Vulnerability POAM" else if family="Application" then "Application POAM" else if family="Compliance" then "Compliance" else if family="Unknown" then "Needs Classification" else "Source Pivot Only",\n            scannerResult = if family="Compliance" then fxScannerResult(fxFirstField(r,{"Plugin Text","Plugin Output"})) else "",\n            scannerValidation = if family="Compliance" then fxScannerResultValidation(complianceResult,scannerResult) else "",\n            expected = if family="Compliance" then (if complianceResult="Passed" and resultValidation<>"CONFLICT" then "Compliance Baseline" else "Compliance POAM") else expected0,\n            plugin = if plugin0<>"" then plugin0 else if family="Application" and appId<>"" then appId else if cve<>"" then cve else "",\n            vulnId = if family="Application" then appId else "",\n            displayTitle = if title0<>"" then title0 else synopsis,\n            firstObs = fxFirstField(r,{"First Observed","First Seen","First Discovered","Published","Scan Date","Date"}),\n            due = fxDueDate(firstObs,sev,family,cat),\n            reference = if family="Vulnerability" then if cve<>"" then cve else plugin else if family="Compliance" then if control<>"" then control else plugin else if family="Application" then if appId<>"" then appId else if cve<>"" then cve else plugin else if cve<>"" then cve else if control<>"" then control else plugin,\n            findKey = fxMakeFindingKey(family,plugin,reference,(if family="Compliance" then "" else sev),displayTitle),\n            poamKey = findKey & "|POAM|" & fxNormOutput(output),\n            ev = fxMakeEvidenceVariantKey(family,plugin,cve,control,hostip,output),\n            appContextText = Text.Upper(Text.Combine({fxFirstField(r,{"Application","App Name","Application Name","Application URL"}), fxFirstField(r,{"Product","Package","Package Name","Technology"}), output}," ")),\n            appContext = fxFirstField(r,{"Application","App Name","Application Name","Application URL"})<>"" or Text.Contains(appContextText,"\\APPLICATION\\") or Text.Contains(appContextText,"/APPLICATION/") or Text.Contains(appContextText,"BROWSER") or Text.Contains(appContextText,"WEB APPLICATION"),\n            dbFlag = fxFirstField(r,{"Database","Database Name","DB Name","DBMS","Database Engine","DB Engine","Database Instance","DB Instance","Schema","SID","Service Name"})<>"" or Text.Contains(allText,"SQL SERVER") or Text.Contains(allText,"MSSQL") or Text.Contains(allText,"ORACLE") or Text.Contains(allText,"POSTGRES") or Text.Contains(allText,"MYSQL") or Text.Contains(allText,"MONGODB"),\n            dbEngine = if Text.Contains(allText,"SQL SERVER") or Text.Contains(allText,"MSSQL") then "SQL Server" else if Text.Contains(allText,"ORACLE") then "Oracle" else if Text.Contains(allText,"POSTGRES") then "PostgreSQL" else if Text.Contains(allText,"MYSQL") then "MySQL" else if Text.Contains(allText,"MONGODB") then "MongoDB" else if dbFlag then "Database" else "",\n            domain = if dbFlag then "Database" else if appContext then "Application" else "General",\n            ppsmOverlay = if port<>"" or proto<>"" or Text.Contains(Text.Upper(fxFirstField(r,{"SourceFile","Scan Type","Type"})),"PPSM") then "TRUE" else "",\n            rowFlag = if scannerValidation="CONFLICT" then "WARNING" else if resultValidation="CONFLICT" then "WARNING" else if routeStatus="Needs Classification" then "WARNING" else if sev="Unknown" then "WARNING" else if family="Compliance" and control="" then "WARNING" else "OK",\n            flagReason = if scannerValidation="CONFLICT" then "Scanner Result/severity conflict (routing unchanged)" else if resultValidation="CONFLICT" then "Compliance result/severity conflict - actionable routing applied" else if routeStatus="Needs Classification" then "Actionable finding requires classification" else if sev="Unknown" then "Unknown severity requires review" else if family="Compliance" and control="" then "Compliance finding missing valid Control Reference" else ""\n        in\n            [SourceFamily=family, SourceProvenance=provenance, FindingType=findingType, TechnicalDomain=domain, ExpectedRoute=expected, RouteStatus=routeStatus, RouteReason=routeReason, RouteConfidence=confidence, ApplicationContext=if appContext then "TRUE" else "", PPSMOverlay=ppsmOverlay,\n             #"Plugin ID"=plugin, CVE=cve, #"Vulnerability Id"=vulnId, #"Control Reference"=control, #"Compliance Title"=displayTitle, Synopsis=synopsis, #"Plugin Output"=output, #"Plugin Output / Evidence"=output, RemediationSteps=remed,\n             Host=host, IP=ip, #"Host (IP)"=hostip, Port=port, Protocol=proto, Severity=sev, CAT=cat, #"CAT Source Field"=catSourceField, #"CAT Source Value"=catSourceValue, #"Cross Reference"=crossRef, #"Scanner Result"=scannerResult, #"Scanner Result Validation"=scannerValidation, #"First Observed"=firstObs, DueDate=due, Status=if family="Compliance" then complianceStatusOut else status, Justification=if family="Compliance" then complianceJustificationOut else fxSafeText(rawJust), SLAStatus=fxSLAStatus(due,if family="Compliance" then complianceStatusOut else status), #"Raw Status"=fxFirstField(r,{"Status","Compliance Result","Result","State"}), #"Raw Justification"=rawJust,\n             FindingKey=findKey, EvidenceVariantKey=ev, POAMRowKey=poamKey, #"Database Technology"=dbEngine, #"Database Name"=fxFirstField(r,{"Database Name","DB Name","Database","Schema","Catalog","SID"}), #"Database Instance"=fxFirstField(r,{"Database Instance","DB Instance","Instance","Instance Name","Server Instance","Service Name"}), DatabaseOverlay=if dbFlag then "TRUE" else "",\n             RowFlag=rowFlag, FlagReason=flagReason, SourceFile=fxFirstField(r,{"SourceFile"}), SourcePath=fxFirstField(r,{"SourcePath"}), SourceRow=fxFirstField(r,{"SourceRow"}), LifecycleState="Current", AssignedTo=fxFirstField(r,{"AssignedTo","Assigned To","Owner"}), #"Milestones and Updates"=fxFirstField(r,{"Milestones and Updates","Milestones","Updates"}), TargetCompletion=fxFirstField(r,{"TargetCompletion","Target Completion","Planned Completion Date"}), LastModified=DateTime.LocalNow(), ActualCompletionDate=fxFirstField(r,{"ActualCompletionDate","Actual Completion Date"}), #"Admin Comments/Evidence"=fxFirstField(r,{"Admin Comments/Evidence","Comments","Evidence"})]\n    Normalized = Table.FromRecords(List.Transform(Records, each Make(_))),\n    Buffered = Table.Buffer(Normalized)\nin Buffered'
     q['qry_SourcePivot'] = 'let Src = qry_NormalizedSource in Src'
@@ -3498,10 +3503,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A27F'
-BUILD_NAME = 'FORGE Lite V25.1 A27F - RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
+VERSION = 'V25.1 LITE A27J'
+BUILD_NAME = 'FORGE Lite V25.1 A27J - prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A27F'
+DISPLAY_VERSION = 'V25.1 A27J'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline', 'Needs Classification']  # a26b (D3): Needs Classification is visible
 HIDDEN_SHEETS = ['Executive Summary Source', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3698,6 +3703,7 @@ _A26B_CANONICAL_HEADERS = (
     'Technology', 'Tenable Plugin ID', 'Title', 'Tool', 'Transport', 'Transport Protocol', 'Type',
     'Updates', 'Upgrade Version', 'Vendor Advisory', 'Vendor Solution', 'Vuln ID', 'VulnId', 'Vuln_ID',
     'Vulnerability Category', 'Vulnerability Id', 'Vulnerable Package', 'Workaround', 'XCCDF Result',
+    'Resource Type',
 )
 
 
@@ -3814,14 +3820,43 @@ def _a26b_cve_list(value: Any) -> str:
     return '; '.join(sorted(found, key=_a27b_u16key))
 
 
-_A26B_CVE_TEXT_FIELDS = ('Name', 'Title', 'Finding ID', 'Vulnerability Id', 'Cross References', 'Description')
+# a27j: never elevate text references to scanner identifiers; one text pass only if scanner CVE is absent.
+_A26B_CVE_TEXT_FIELDS = ('Name', 'Title', 'Finding ID', 'Vulnerability Id', 'Cross References', 'Description', 'Synopsis')
+_A27J_INSPECTOR_RESOURCE_TYPES = ('AWS_ECR_CONTAINER_IMAGE', 'AWS_LAMBDA_FUNCTION', 'AWS_EC2_INSTANCE')
+_A27J_INSPECTOR_HINT_FIELDS = (('SourceFile',), ('Scanner', 'Scanner Name', 'Tool', 'Product'), ('Scan Type', 'ScanType', 'Type', 'Report Type'))
+
+
+def _a27j_cve_from_row(rr: Dict[str, Any]) -> Tuple[str, str, str]:
+    """(scanner CVEs, contextual CVEs, source). Context is never used in a key or routing."""
+    direct = _a26b_cve_list(get_first(rr, 'CVE', 'CVE ID', 'CVE_ID'))
+    if direct:
+        return direct, '', 'Scanner'
+    # Inspector uses a real Vulnerability Id; require recognizable Inspector schema/provenance.
+    # Short-circuit the rare path: ordinary ACAS without a Vulnerability Id does no Inspector work.
+    vuln_id = get_first(rr, 'Vulnerability Id')
+    if vuln_id:
+        rt = _a26b_ascii_upper(get_first(rr, 'Resource Type'))
+        ctx = '' if rt in _A27J_INSPECTOR_RESOURCE_TYPES else _a26b_words(' '.join(get_first(rr, *fields) for fields in _A27J_INSPECTOR_HINT_FIELDS))
+        if rt in _A27J_INSPECTOR_RESOURCE_TYPES or ' AWS INSPECTOR ' in ctx or ' AMAZON INSPECTOR ' in ctx:
+            inspector_cve = _a26b_cve_list(vuln_id)
+            if inspector_cve:
+                return inspector_cve, '', 'Scanner'
+    # Do not tokenize Plugin Output (hot, unbounded evidence). Keep references distinct and
+    # below the cell limit using the same capped-list contract as aggregated host lists.
+    refs = _a26b_cve_list(' '.join(get_first(rr, n) for n in _A26B_CVE_TEXT_FIELDS))
+    return '', refs if len(refs) <= XL_CELL_LIMIT else join_capped(refs.split('; ')), 'Referenced in text' if refs else ''
 
 
 def _a26b_cve_from_row(rr: Dict[str, Any]) -> str:
-    direct = _a26b_cve_list(get_first(rr, 'CVE', 'CVE ID', 'CVE_ID'))
-    if direct:
-        return direct
-    return _a26b_cve_list(' '.join(get_first(rr, n) for n in _A26B_CVE_TEXT_FIELDS))
+    # Compatibility for callers that need the finding CVE only.
+    return _a27j_cve_from_row(rr)[0]
+
+
+def _a27j_cve_group(rows: List[Dict[str, Any]]) -> Tuple[str, str]:
+    sources = {safe_text(r.get('CVE Source')) for r in rows}
+    refs = _a26b_split_join(r.get('Referenced CVEs') for r in rows)
+    return refs, 'Scanner' if 'Scanner' in sources else 'Referenced in text' if 'Referenced in text' in sources else ''
+
 
 
 def _a26b_run(s: str, p: int, allowed: str) -> int:
@@ -4823,8 +4858,8 @@ def write_live_executive_summary(wb: Workbook, data: Dict[str, List[Dict[str, An
     ws['A2'].font = Font(italic=True, color='666666')
     ws['A2'].alignment = Alignment(horizontal='center')
     ws.merge_cells('A3:L3')
-    ws['A3'] = ('LIVE: every number below is a worksheet formula over the loaded tables and recalculates after each '
-                'refresh. If numbers look stale, press F9 (Formulas > Calculate Now).')
+    ws['A3'] = ('LIVE: numeric metrics use worksheet formulas over the loaded tables, except the text marked "As of build". '
+                'If numbers look stale, press F9 (Formulas > Calculate Now).')
     ws['A3'].font = Font(bold=True, color='375623')
     for r, (k, v) in enumerate([('Template Run ID', run_id), ('Template Environment', environment),
                                 ('Template Built', dt.datetime.now().strftime('%Y-%m-%d %H:%M')),
@@ -5010,6 +5045,7 @@ def write_live_executive_summary(wb: Workbook, data: Dict[str, List[Dict[str, An
         b.put(key, f'I{r}', fv, 'Closures and Data Quality', label, basis)
         ws.cell(r, 10).value = basis
     a27c_add_summary_cards(ws, b, ctx)  # a27c: Manual State conflicts / ID changed, NOHEADER files
+    a27j_add_routing_residual(ws, b, ctx)
 
     # ---- the four charts
     chart1 = BarChart(); chart1.title = 'Open Vulnerability POAM Rows by Severity'; chart1.height = 7; chart1.width = 11
@@ -5084,7 +5120,7 @@ def es_validate_live_summary(wb: Workbook) -> List[str]:
     if not reg:
         problems.append('registry is empty')
     keys = {r['MetricKey'] for r in reg}
-    for need in (*A27C_DIRECT_METRIC_KEYS, *A27C_CARD_KEYS,  # a27c
+    for need in (*A27C_DIRECT_METRIC_KEYS, *A27C_CARD_KEYS, 'routing.not_on_any_poam',  # a27c/a27j
                  'workload.source_rows', 'routing.needs_classification', 'routing.route_exceptions', 'workload.application_poam_rows',
                  'compliance.baseline_rows', 'sla.overdue.all_poams', 'sla.due_soon.all_poams', 'tracker.overall',
                  *[f'vulnerability.open_rows.{s.lower()}' for s in SEVERITY_VALUES],
@@ -5457,7 +5493,7 @@ def validate_native_pq_package(workbook_path: Path, required_outputs: Dict[str, 
         # can incorrectly report False for columns in the middle of such a span, even
         # though Excel itself treats the whole span as hidden. Confirmed via direct
         # inspection that this was the actual cause of an apparent (but false) defect.
-        trace_cols_target = {"FindingKey", "POAMRowKey", "EvidenceVariantKeyList", "SourceRowCount"}
+        trace_cols_target = {"FindingKey", "POAMRowKey", "EvidenceVariantKeyList", "SourceRowCount", "CurrentSourceRowCount"}
         try:
             wb_headers = load_workbook(workbook_path, read_only=True, data_only=False, keep_vba=True)
             for _qn, (sheet_name, _tn) in required_outputs.items():
@@ -5654,7 +5690,11 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     _direct_markers = ("Excel.CurrentWorkbook", "Folder.Files", "File.Contents", "Csv.Document(")
     _mixed = []
     for _qn, _qb in q.items():
-        if any(m in _qb for m in _direct_markers) and any(re.search(r"(?<![A-Za-z0-9_])" + re.escape(_o) + r"(?![A-Za-z0-9_])", _qb) for _o in q if _o != _qn and _o.startswith("qry_")):
+        # A27J: pInputFolder is the sole exception; it must be a literal-only parameter,
+        # and must never be a workbook/source query in disguise. All qry_* dependencies still fail.
+        _data_queries = [o for o in q if o.startswith("qry_") or
+                         (o == "pInputFolder" and not _a27j_literal_parameter(q[o]))]
+        if any(m in _qb for m in _direct_markers) and any(re.search(r"(?<![A-Za-z0-9_])" + re.escape(_o) + r"(?![A-Za-z0-9_])", _qb) for _o in _data_queries if _o != _qn):
             _mixed.append(_qn)
     checks["no_query_mixes_sources_and_query_references"] = not _mixed
     checks["queries_mixing_sources_and_references"] = _mixed
@@ -5704,7 +5744,19 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
         "Record.FieldOrDefault" in q.get(n, "") and "try Record.Field(r" not in q.get(n, "")
         for n in ("fxFirstField", "fxRecordFieldOrDefault", "fxInferRemediation"))
     raw_q = q.get("qry_RawSource", "")
-    checks["rawsource_firewall_safe"] = "Folder.Files(InputFolder)" in raw_q and "qry_Parameters" not in raw_q and "Excel.CurrentWorkbook" not in raw_q
+    checks["rawsource_firewall_safe"] = ("Folder.Files(pInputFolder)" in raw_q
+                                          and _a27j_literal_parameter(q.get("pInputFolder", ""))
+                                          and not re.search(r"(?<![A-Za-z0-9_])(fx[A-Z]\w*|qry_\w+)", raw_q)
+                                          and "Excel.CurrentWorkbook" not in raw_q)
+    checks["a27j_parameter_inventory"] = 'pInputFolder' not in LITE_OUTPUT_LOADS and _a27j_literal_parameter(q.get('pInputFolder', ''))
+    checks["a27j_high_color_parity"] = COLOR["High"] == ("ED7D31", "000000") and _PAINT_VALUE_COLORS["HIGH"] == (0xED7D31, 0x000000)
+    _info_py = _a26b_unclassified_reroute({"SourceFamily": "Vulnerability", "ExpectedRoute": "Vulnerability POAM", "RouteStatus": "Routed"},
+                                         "Info", "161691", "CVE-2022-30190")
+    checks["a27j_info_vuln_source_only"] = (_info_py["ExpectedRoute"] == "Source Pivot Only"
+                                         and _info_py["RouteStatus"] == "Informational Only"
+                                         and 'infoVuln = family="Vulnerability" and sev="Info"' in _a26b_norm
+                                         and 'expected0 = if infoVuln then "Source Pivot Only"' in _a26b_norm
+                                         and 'routeStatus = if infoVuln then "Informational Only"' in _a26b_norm)
     checks["pq_input_decoded_once_per_file"] = all(t in raw_q for t in ("A26aDecode = (content as binary)", "Character.FromNumber(65533)", "Text.FromBinary(body, 1252)", "A26aProbe = {", "each importStatus")) and "Encoding=65001" not in raw_q
     checks["pq_list_cells_capped_at_excel_limit"] = all("fxJoinCapped(List.Sort(" in q.get(n, "") for n in ("fxHostIPJoin", "fxTextJoin")) and "fxCapText(output)" in q.get("qry_NormalizedSource", "")
     com_src = inspect.getsource(_excel_com_embed_inline)
@@ -6728,6 +6780,9 @@ while 'Reopened' in LIFECYCLE_VALUES:
 COLOR.pop('Reopened', None)
 _PAINT_VALUE_COLORS.pop('REOPENED', None)
 _TRACE_COLS.update(A27A_HIDDEN)
+# a27j: retain the historical SourceRowCount but expose current scan count for the routing summary.
+BASELINE_HEADERS.append('CurrentSourceRowCount')
+_TRACE_COLS.add('CurrentSourceRowCount')
 
 
 # ---- 1. POAM ID (Python lane) -----------------------------------------------------------------
@@ -7415,7 +7470,7 @@ def _a27a_input_note_com(rng) -> None:
 
 
 def hide_internal_trace_columns(wb: Workbook):
-    trace = {'FindingKey', 'POAMRowKey', 'EvidenceVariantKeyList', 'EvidenceVariantKey', 'SourceRowCount'} | set(A27A_HIDDEN)
+    trace = _TRACE_COLS
     for ws in wb.worksheets:
         if ws.max_row < 1:
             continue
@@ -7754,6 +7809,10 @@ def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dic
     _a27a_sub(q, bq, old_active, new_active)
     _a27a_sub(q, bq, '{"ClosureCheck", each CurrentFirstText(_,"ClosureCheck"), type text},',
               '{"ClosureCheck", each "", type text},{"_HasCurrent", each List.AnyTrue([_ScannerCurrent]), type logical},')
+    # a27j: compute the same count in this existing group (not a second full-source scan).
+    _a27a_sub(q, bq, '{"SourceRowCount", each List.Sum(List.Transform(fxSafeColumn(_,"SourceRowCount"), each try Number.From(_) otherwise 0)), Int64.Type}}),',
+              '{"SourceRowCount", each List.Sum(List.Transform(fxSafeColumn(_,"SourceRowCount"), each try Number.From(_) otherwise 0)), Int64.Type},'
+              '{"CurrentSourceRowCount", each List.Sum({0} & Table.SelectRows(_, each [_ScannerCurrent])[SourceRowCount]), Int64.Type}}),')
     out_re = re.search(r'    Output = Table\.SelectColumns\(Grouped,\{[^}]*\},MissingField\.UseNull\)', q[bq])
     if not out_re or q[bq].count('    Output = Table.SelectColumns(Grouped,') != 1:
         raise RuntimeError('a27a: Baseline Output not found once')
@@ -8199,18 +8258,28 @@ def _a27b_has_content(rr: Dict[str, Any]) -> bool:
     return False
 
 
+A27J_INFO_VULN_REASON = 'Vulnerability severity Info; retained in source only'
+
+
 def _a26b_unclassified_reroute(cls: Dict[str, str], severity: str, plugin: str, cve: str, rr: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     """D3 decision table (a27b, both lanes; qry_NormalizedSource family/findingType/routeReason):
     0. no finding content (blank row, import placeholder)    -> Source Pivot Only
-    1. Plugin ID or CVE present, or Compliance/Application    -> unchanged (identified)
-    2. Critical/High                                          -> Vulnerability POAM, Unclassified (flagged)
-    3. Medium/Low/Info/Unknown                                -> Needs Classification (already-Unknown rows keep their reason)"""
+    1. Vulnerability with severity Info                        -> Source Pivot Only (A27J)
+    2. Plugin ID or CVE present, or Compliance/Application    -> unchanged (identified)
+    3. Critical/High                                          -> Vulnerability POAM, Unclassified (flagged)
+    4. Medium/Low/Info/Unknown                                -> Needs Classification (already-Unknown rows keep their reason)"""
     if rr is not None and not _a27b_has_content(rr):
         cls = dict(cls)
         cls.update({'SourceFamily': 'Informational', 'FindingType': 'Informational', 'ExpectedRoute': 'Source Pivot Only',
                     'RouteStatus': 'Informational Only', 'RouteConfidence': 'Low', 'RouteReason': A27B_REASON_BLANK})
         return cls
     family = cls.get('SourceFamily')
+    # A27J: a classified vulnerability at Info is never actionable, even with Plugin ID/CVE.
+    if family == 'Vulnerability' and severity == 'Info':
+        cls = dict(cls)
+        cls.update({'ExpectedRoute': 'Source Pivot Only', 'RouteStatus': 'Informational Only',
+                    'RouteReason': A27J_INFO_VULN_REASON})
+        return cls
     if plugin or cve or family not in ('Vulnerability', 'Unknown', 'Informational'):
         return cls
     cls = dict(cls)
@@ -8411,19 +8480,30 @@ def _a27b_raw_source(raw: str) -> str:
         '        let base = A27bExportName(c), Candidate = (i as number) as text => if i = 0 then base else base & "_" & Text.From(i, "en-US"),\n'
         '            target = if base = c then c else Candidate(List.First(List.Select({0..List.Count(s[Used])}, each not List.Contains(s[Used], Candidate(_)))))\n'
         '        in [Used=if base = c then s[Used] else s[Used] & {target}, Out=s[Out] & {target}])[Out],\n'
-        '    // a27e: a quote opens only at a field start; doubled quotes escape; commas inside quotes are not cells.\n'
+        '    // a27j: a linear iterator over buffered delimiter positions. No per-event append to a growing list.\n'
         '    A27eCsvLine = (line as text, opened as logical) as record =>\n'
         '        if not opened and not Text.Contains(line, """") then [InQuote=false, Cells=Text.Split(line, ",")] else\n'
-        '        let pos = Text.PositionOfAny(line, {",", """"}, Occurrence.All), len = Text.Length(line),\n'
-        '            state = List.Accumulate(pos, [InQuote=opened, Skip=-1, Bounds={-1}], (s, p) =>\n'
-        '                if p = s[Skip] then s else if Text.At(line, p) = "," then\n'
-        '                    if s[InQuote] then s else [InQuote=false, Skip=-1, Bounds=s[Bounds] & {p}]\n'
-        '                else if s[InQuote] then\n'
-        '                    if p + 1 < len and Text.At(line, p + 1) = """" then [InQuote=true, Skip=p+1, Bounds=s[Bounds]] else [InQuote=false, Skip=-1, Bounds=s[Bounds]]\n'
-        '                else [InQuote=p = 0 or Text.At(line, p - 1) = ",", Skip=-1, Bounds=s[Bounds]]),\n'
-        '            bounds = List.Buffer(state[Bounds] & {len}),\n'
+        '        let pos = List.Buffer(Text.PositionOfAny(line, {",", """"}, Occurrence.All)), len = Text.Length(line),\n'
+        '            n = List.Count(pos),\n'
+        '            // A state is a four-scalar buffered list: index, quote state, escaped-next position, new boundary.\n'
+        '            Advance = (s as list) as list =>\n'
+        '                if s{0} = n then {n+1} else\n'
+        '                let p=pos{s{0}}, c=Text.At(line,p), quoted=s{1}, skip=s{2},\n'
+        '                    next =\n'
+        '                        if p = skip then {quoted,-1,null}\n'
+        '                        else if c = "," then {quoted,-1,if quoted then null else p}\n'
+        '                        else if quoted then\n'
+        '                            if p+1 < len and Text.At(line,p+1) = """" then {true,p+1,null}\n'
+        '                            else {false,-1,null}\n'
+        '                        else {p=0 or Text.At(line,p-1)=",",-1,null}\n'
+        '                in List.Buffer({s{0}+1} & next),\n'
+        '            states = List.Buffer(List.Generate(\n'
+        '                () => List.Buffer({0,opened,-1,null}),\n'
+        '                each _{0} <= n,\n'
+        '                each Advance(_))),\n'
+        '            bounds = List.Buffer({-1} & List.RemoveNulls(List.Transform(states, each _{3})) & {len}),\n'
         '            cells = List.Transform({1..List.Count(bounds)-1}, each Text.Range(line, bounds{_-1}+1, bounds{_}-bounds{_-1}-1))\n'
-        '        in [InQuote=state[InQuote], Cells=cells],\n'
+        '        in [InQuote=List.Last(states){1}, Cells=cells],\n'
         '    // a27e: score physical lines only when the prior line ended outside a quoted CSV field.\n'
         '    A27eHeaderHits = (lines as list) as list => List.Accumulate(lines, [InQuote=false, Hits={}], (s, line) =>\n'
         '        let lex = A27eCsvLine(line, s[InQuote]), score = if s[InQuote] then 0 else List.Count(List.Intersect({List.Distinct(List.Transform(lex[Cells], A26aCell)), A26aProbe}))\n'
@@ -8433,8 +8513,8 @@ def _a27b_raw_source(raw: str) -> str:
         '    A27eStripBlankRecords = (t as text) as record =>\n'
         '        let maybe = Text.StartsWith(t, "#(lf)") or Text.StartsWith(t, "#(cr)") or\n'
         '                List.AnyTrue(List.Transform({"#(lf)#(lf)", "#(lf)#(cr)", "#(cr)#(cr)"}, each Text.Contains(t, _))),\n'
-        '            records = if maybe then Lines.FromText(t, [QuoteStyle=QuoteStyle.Csv, CsvStyle=CsvStyle.QuoteAfterDelimiter, Delimiter=",", IncludeLineSeparators=true]) else {},\n'
-        '            keep = List.Select(records, each not List.Contains({"", "#(lf)", "#(cr)", "#(cr)#(lf)"}, _)),\n'
+        '            records = if maybe then List.Buffer(Lines.FromText(t, [QuoteStyle=QuoteStyle.Csv, CsvStyle=CsvStyle.QuoteAfterDelimiter, Delimiter=",", IncludeLineSeparators=true])) else {},\n'
+        '            keep = List.Buffer(List.Select(records, each not List.Contains({"", "#(lf)", "#(cr)", "#(cr)#(lf)"}, _))),\n'
         '            removed = maybe and List.Count(keep) < List.Count(records)\n'
         '        in [Text=if removed then Text.Combine(keep, "") else t, Removed=removed],\n'
         '    A26aDecode = (content as binary) as record =>\n'
@@ -8631,8 +8711,108 @@ def _a27b_integrity_checks(q: Dict[str, str]) -> Dict[str, Any]:
 _a27b_prev_build_pq_queries = build_pq_queries
 
 
+_A27J_PARAMETER_META = ' meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]'
+
+
+def _a27j_literal_parameter(formula: str) -> bool:
+    """Allow one literal-only text parameter, not a workbook/file/source expression."""
+    return isinstance(formula, str) and re.fullmatch(r'"(?:[^"]|"")*"' + re.escape(_A27J_PARAMETER_META), formula) is not None
+
+
+def _a27j_raw_parameter(q: Dict[str, str], input_dir: Path) -> Dict[str, str]:
+    folder = m_escape_path(input_dir)
+    parameter = '"' + folder + '"' + _A27J_PARAMETER_META
+    raw = q['qry_RawSource']
+    raw = _a27b_sub(raw, 'let\n    InputFolder = "' + folder + '",\n    Files = Folder.Files(InputFolder),',
+                    'let\n    Files = Folder.Files(pInputFolder),', 'qry_RawSource (A27J parameter)')
+    if not _a27j_literal_parameter(parameter) or 'pInputFolder' in q:
+        raise RuntimeError('A27J: expected one literal-only pInputFolder definition')
+    out = {}
+    for name, formula in q.items():
+        if name == 'qry_RawSource':
+            out['pInputFolder'] = parameter
+            formula = raw
+        out[name] = formula
+    return out
+
+
+def _a27j_info_vulnerability(q: Dict[str, str]) -> Dict[str, str]:
+    # Insert into the final M (after a27b family/routeReason rules) to avoid diverging intermediate anchors.
+    n = q['qry_NormalizedSource']
+    n = _a27b_sub(n, '            routeStatus = if family="Unknown" then "Needs Classification"',
+        '            infoVuln = family="Vulnerability" and sev="Info",\n'
+        '            routeStatus = if infoVuln then "Informational Only" else if family="Unknown" then "Needs Classification"',
+        'qry_NormalizedSource (A27J route status)')
+    n = _a27b_sub(n, '            expected0 = if family="Vulnerability" then "Vulnerability POAM"',
+        '            expected0 = if infoVuln then "Source Pivot Only" else if family="Vulnerability" then "Vulnerability POAM"',
+        'qry_NormalizedSource (A27J expected route)')
+    n = _a27b_sub(n, '            routeReason = if blank then "' + A27B_REASON_BLANK + '"',
+        '            routeReason = if infoVuln then "' + A27J_INFO_VULN_REASON + '"\n'
+        '                          else if blank then "' + A27B_REASON_BLANK + '"',
+        'qry_NormalizedSource (A27J reason)')
+    q['qry_NormalizedSource'] = n
+    return q
+
+
+# a27j: visible provenance in every analyst-facing normalized output, no new load.
+for _a27j_headers, _a27j_after in (
+        (SOURCE_HEADERS, 'CVE'), (VULN_HEADERS, 'CVE'), (APP_HEADERS, 'CVE'),
+        (COMP_HEADERS, 'Cross Reference'), (BASELINE_HEADERS, 'Cross Reference'), (NEEDS_CLASS_HEADERS, 'CVE')):
+    _a27j_headers[_a27j_headers.index(_a27j_after) + 1:_a27j_headers.index(_a27j_after) + 1] = ['Referenced CVEs', 'CVE Source']
+
+
+def _a27j_cve_queries(q: Dict[str, str]) -> Dict[str, str]:
+    n = q['qry_NormalizedSource']
+    w = 'qry_NormalizedSource (A27J CVE provenance)'
+    old = (
+        '            // a26b: normalized CVE list; the text fallback reads identifier/description fields, never Plugin Output\n'
+        '            cve0 = fxCVEList(fxFirstField(r,{"CVE","CVE ID","CVE_ID"})),\n'
+        f'            cve = if cve0 <> "" then cve0 else fxCVEList(Text.Combine(List.Transform({_a26b_m_list(_A26B_CVE_TEXT_FIELDS)}, (nm) => fxFirstField(r,{{nm}}))," ")),\n')
+    new = (
+        '            // a27j: scanner CVE only; contextual refs never feed any finding identifier or route.\n'
+        '            cve0 = fxCVEList(fxFirstField(r,{"CVE","CVE ID","CVE_ID"})),\n'
+        '            inspectorId = fxFirstField(r,{"Vulnerability Id"}),\n'
+        '            inspectorType = List.Contains(' + _a26b_m_list(_A27J_INSPECTOR_RESOURCE_TYPES) + ', fxAsciiUpper(fxFirstField(r,{"Resource Type"}))),\n'
+        '            inspectorContext = " " & Text.Combine(List.Select(Text.SplitAny(fxAsciiUpper(Text.Combine({' +
+        ','.join('fxFirstField(r,' + _a26b_m_list(fields) + ')' for fields in _A27J_INSPECTOR_HINT_FIELDS) +
+        '}, " ")), "' + _a26b_m_chars(_A26B_WORD_DELIMS) + '"), each _ <> ""), " ") & " ",\n'
+        '            inspectorCve = if inspectorId <> "" and (inspectorType or Text.Contains(inspectorContext," AWS INSPECTOR ") or Text.Contains(inspectorContext," AMAZON INSPECTOR ")) then fxCVEList(inspectorId) else "",\n'
+        '            cve = if cve0 <> "" then cve0 else inspectorCve,\n'
+        '            // Keep the existing lazy one text pass (no scan when a scanner CVE was supplied).\n'
+        f'            referencedCves0 = if cve <> "" then "" else fxCVEList(Text.Combine(List.Transform({_a26b_m_list(_A26B_CVE_TEXT_FIELDS)}, (nm) => fxFirstField(r,{{nm}}))," ")),\n'
+        f'            referencedCves = if Text.Length(referencedCves0) <= {XL_CELL_LIMIT} then referencedCves0 else fxJoinCappedPlus(Text.Split(referencedCves0,"; "), 0),\n'
+        '            cveSource = if cve <> "" then "Scanner" else if referencedCves0 <> "" then "Referenced in text" else "",\n')
+    n = _a27b_sub(n, old, new, w)
+    n = _a27b_sub(n, ' CVE=cve, #"Vulnerability Id"=vulnId,',
+                  ' CVE=cve, #"Referenced CVEs"=referencedCves, #"CVE Source"=cveSource, #"Vulnerability Id"=vulnId,', w)
+    q['qry_NormalizedSource'] = n
+    # Aggregations run only on grouped POAM/Baseline rows. Reuse the capped ordinal union;
+    # a scanner marker wins where group members have different provenance.
+    group_fields = ('{"Referenced CVEs", each fxSplitJoin(_,"Referenced CVEs"), type text},'
+                    '{"CVE Source", each let ss = fxSafeColumn(_,"CVE Source") in if List.Contains(ss,"Scanner") then "Scanner" else if List.Contains(ss,"Referenced in text") then "Referenced in text" else "", type text},')
+    for name in ('qry_VulnerabilityPOAM', 'qry_CompliancePOAM', 'qry_ApplicationPOAM'):
+        t = _a27b_sub(q[name], '{"Flags", each fxSplitJoin(_,"Flags"), type text}', group_fields + '{"Flags", each fxSplitJoin(_,"Flags"), type text}', name)
+        if name == 'qry_CompliancePOAM':
+            t = _a27b_sub(t, '"EvidenceVariantKey","Flags","First Observed","Last Observed"}',
+                          '"EvidenceVariantKey","Referenced CVEs","CVE Source","Flags","First Observed","Last Observed"}', name)
+        q[name] = t
+    b = q['qry_ComplianceBaseline']
+    # The seed projection/outputs are generated from BASELINE_HEADERS. CurrentColumns0 is historical and static.
+    b = _a27b_sub(b, 'CurrentColumns0 = Table.SelectColumns(CurrentGrouped,{"Plugin ID","Control Reference",',
+                  'CurrentColumns0 = Table.SelectColumns(CurrentGrouped,{"Referenced CVEs","CVE Source","Plugin ID","Control Reference",', 'qry_ComplianceBaseline')
+    b = _a27b_sub(b, '{"SourceRowCount", each Table.RowCount(_), Int64.Type}}),',
+                  group_fields + '{"SourceRowCount", each Table.RowCount(_), Int64.Type}}),', 'qry_ComplianceBaseline current')
+    b = _a27b_sub(b, '{"SourceRowCount", each List.Sum(List.Transform(fxSafeColumn(_,"SourceRowCount"), each try Number.From(_) otherwise 0)), Int64.Type},',
+                  group_fields + '{"SourceRowCount", each List.Sum(List.Transform(fxSafeColumn(_,"SourceRowCount"), each try Number.From(_) otherwise 0)), Int64.Type},', 'qry_ComplianceBaseline merged')
+    q['qry_ComplianceBaseline'] = b
+    q['qry_NeedsClassification'] = _a27b_sub(q['qry_NeedsClassification'], '"Plugin ID","CVE","Vulnerability Id",',
+                        '"Plugin ID","CVE","Referenced CVEs","CVE Source","Vulnerability Id",', 'qry_NeedsClassification')
+    return q
+
+
 def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
-    q = _a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book)))
+    q = _a27j_info_vulnerability(_a27j_raw_parameter(_a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book))), input_dir))
+    q = _a27j_cve_queries(q)
     defects = [f'{name}: {err}' for name, body in q.items() for err in _m_balance_errors(body)]
     if defects:
         raise RuntimeError('a27b: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))
@@ -8799,6 +8979,45 @@ def a27c_add_summary_cards(ws, b, ctx) -> None:
     ws['A18'] = (f'=IF({c}>0,"ACTION: "&{c}&" Manual State row(s) conflict and were NOT applied - see Manual State, '
                  f'MatchStatus.","No Manual State conflicts.")')
     ws['A18'].font = Font(bold=True, color='C00000', size=11)
+
+
+def a27j_add_routing_residual(ws, b: _ESBuilder, ctx: _ESContext) -> None:
+    """A27J: live source (not aggregated finding) counts; the residual is NOT a live Info count."""
+    raw_f, raw_v = ctx.source_rows()
+    counts = []
+    for table, col in (
+        *((table, 'SourceRowCount') for table in _ES_POAM_TABLES),
+        ('tblComplianceBaseline', 'CurrentSourceRowCount'),
+    ):
+        if not ctx.has(table, [col]):
+            raise ValueError(f'Executive Summary: required source-count column missing from {table}: {col}')
+        # Excel SUM ignores blank cells (including the empty-table row). The builder
+        # and M produce actual integers for these columns, never numeric text.
+        values = (r.get(col) for r in ctx.rows(table))
+        counts.append((f'SUM({_es_ref(table, col)})',
+                       sum(v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool))))
+    counts.append(ctx.count('tblNeedsClassification', [('FindingKey', '<>')]))
+    residual = raw_v - sum(v for _, v in counts)
+    formula = raw_f + '-' + '-'.join(f for f, _ in counts)
+    label = 'Not on any POAM'
+    basis = 'Raw Source rows outside the 3 POAMs, Baseline and Needs Classification; seed counts excluded'
+    ws['A68'] = label
+    b.put('routing.not_on_any_poam', 'B68', (formula, residual), 'Routing', label, basis)
+    ws.merge_cells('C68:G68')
+    ws['C68'] = basis
+    # Python build-time breakdown only. Classify true severity-Info source-only rows,
+    # scanner-closed rows omitted by the POAM filters, and everything else (including
+    # import placeholders). Do NOT count Info compliance rows on Baseline or relabel
+    # scanner-closed Vulnerability/Application rows as Info.
+    norm = ctx.rows('tblRawSource')
+    info = sum(r.get('ExpectedRoute') == 'Source Pivot Only' and r.get('Severity') == 'Info'
+               and r.get('RouteReason') != A27B_REASON_BLANK for r in norm)
+    poam_routes = {s for s, _p, _c in A27A_KINDS}
+    closed = sum(r.get('ExpectedRoute') in poam_routes
+                 and normalize_status(r.get('Status')) == 'Closed' for r in norm)
+    ws.merge_cells('A69:G69')
+    ws['A69'] = f'As of build: Info (source-only) {info} | Closed by scan {closed} | Other {residual - info - closed}'
+    ws['A69'].font = Font(italic=True, color='666666')
 
 
 def a27c_read_direct_summary_formulas(xlsx_path: Path) -> Dict[str, str]:

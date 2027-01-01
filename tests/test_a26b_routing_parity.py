@@ -115,13 +115,39 @@ def m_cve_list(value):
     return "; ".join(sorted(set(from_u16(v) for v in vals)))
 
 
-def m_cve(r):
+def m_cve_provenance(r):
     anchor("qry_NormalizedSource", 'cve0 = fxCVEList(fxFirstField(r,{"CVE","CVE ID","CVE_ID"})),',
-           'fxCVEList(Text.Combine(List.Transform({"Name","Title","Finding ID","Vulnerability Id","Cross References","Description"}, (nm) => fxFirstField(r,{nm}))," "))')
+           'cve = if cve0 <> "" then cve0 else inspectorCve',
+           'inspectorId <> "" and (inspectorType or Text.Contains(inspectorContext," AWS INSPECTOR ") or Text.Contains(inspectorContext," AMAZON INSPECTOR "))',
+           'if cve <> "" then "" else fxCVEList(Text.Combine(List.Transform({"Name","Title","Finding ID","Vulnerability Id","Cross References","Description","Synopsis"}, (nm) => fxFirstField(r,{nm}))," "))',
+           'cveSource = if cve <> "" then "Scanner" else if referencedCves0 <> "" then "Referenced in text" else ""',
+           'CVE=cve, #"Referenced CVEs"=referencedCves, #"CVE Source"=cveSource')
     c0 = m_cve_list(m_first_field(r, ["CVE", "CVE ID", "CVE_ID"]))
     if c0:
-        return c0
-    return m_cve_list(" ".join(m_first_field(r, [n]) for n in ["Name", "Title", "Finding ID", "Vulnerability Id", "Cross References", "Description"]))
+        return c0, "", "Scanner"
+    vid = m_first_field(r, ["Vulnerability Id"])
+    if vid:
+        rt = m_ascii_upper(m_first_field(r, ["Resource Type"]))
+        ctx = m_words(" ".join(m_first_field(r, names) for names in (
+            ["SourceFile"], ["Scanner", "Scanner Name", "Tool", "Product"], ["Scan Type", "ScanType", "Type", "Report Type"])))
+        if rt in ("AWS_ECR_CONTAINER_IMAGE", "AWS_LAMBDA_FUNCTION", "AWS_EC2_INSTANCE") or " AWS INSPECTOR " in ctx or " AMAZON INSPECTOR " in ctx:
+            icve = m_cve_list(vid)
+            if icve:
+                return icve, "", "Scanner"
+    refs = m_cve_list(" ".join(m_first_field(r, [n]) for n in ["Name", "Title", "Finding ID", "Vulnerability Id", "Cross References", "Description", "Synopsis"]))
+    if len(refs) > G.XL_CELL_LIMIT:
+        # Native M cap contract: longest whole entries fitting, then the omitted-count marker.
+        entries = refs.split("; ")
+        for k in range(len(entries) - 1, -1, -1):
+            txt = "; ".join(entries[:k] + [f"... (+{len(entries)-k} more)"])
+            if len(txt) <= G.XL_CELL_LIMIT:
+                refs = txt
+                break
+    return "", refs, "Referenced in text" if refs else ""
+
+
+def m_cve(r):
+    return m_cve_provenance(r)[0]
 
 
 def m_run(x, p, allowed):
@@ -352,7 +378,7 @@ def test_mirror_corpus_same_in_both_lanes_and_counts_unchanged():
     assert all(set(k for k in m if m[k] is not None) <= set(cols) for m in m_rows), "a mirror header was renamed"
     py = py_norm(raw)  # SourcePath deliberately says STIG/SCC: it must not matter any more
     for r, m, p in zip(raw, m_rows, py):
-        assert p["CVE"] == m_cve(m)
+        assert (p["CVE"], p["Referenced CVEs"], p["CVE Source"]) == m_cve_provenance(m)
         assert p["Control Reference"] == m_parse_control(m)
         assert p["SourceProvenance"] == m_provenance(m)
         assert p["Severity"] == m_severity(m_first_field(m, ["Severity", "Risk", "Risk Factor"]))
@@ -420,11 +446,12 @@ def test_multi_cve_column_same_cve_and_key_in_both_lanes(cell):
     assert p["FindingKey"] == "Vulnerability|700001|CVE-2021-1111; CVE-2021-2222|High|Plugin 700001"
 
 
-def test_cve_from_text_has_no_trailing_punctuation():
+def test_cve_from_text_is_reference_only_and_has_no_trailing_punctuation():
     r = vuln("700002", "High")
     r["CVE"] = ""
     r["Description"] = "Fixes a flaw (CVE-2021-1234)."
-    assert py_norm([r])[0]["CVE"] == m_cve(r) == "CVE-2021-1234"
+    p = py_norm([r])[0]
+    assert (p["CVE"], p["Referenced CVEs"], p["CVE Source"]) == m_cve_provenance(r) == ("", "CVE-2021-1234", "Referenced in text")
 
 
 def test_cve_only_in_plugin_output_same_in_both_lanes():
@@ -436,11 +463,12 @@ def test_cve_only_in_plugin_output_same_in_both_lanes():
     assert p["SourceFamily"] == "Informational"
 
 
-def test_cve_cell_without_a_cve_falls_back_to_text():
+def test_cve_cell_without_a_cve_keeps_text_as_reference_only():
     r = vuln("700009", "High")
     r["CVE"] = "N/A"
     r["Cross References"] = "CVE:CVE-2022-0001, IAVA:2022-A-0001"
-    assert py_norm([r])[0]["CVE"] == m_cve(r) == "CVE-2022-0001"
+    p = py_norm([r])[0]
+    assert (p["CVE"], p["Referenced CVEs"], p["CVE Source"]) == m_cve_provenance(r) == ("", "CVE-2022-0001", "Referenced in text")
 
 
 # ---------------------------------------------------------------------------------------------

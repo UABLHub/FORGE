@@ -1,13 +1,17 @@
-# FORGE Lite: prod test runbook (A27E)
+# FORGE Lite: prod test runbook (updated for A27J)
 
-Written by Gemini (2026-12-29) and reviewed by Claude. Use it only after a Dev run passes.
+Written by Gemini (2026-12-29) and reviewed by Claude. A27J updates the input-folder instructions; use an A27J workbook only after Dev verification and approval. A27E–A27F baked the input folder into the Raw Source query; editing Lite Config never changed its source.
 Prod setup: Excel desktop, Power Query only, no Python, no macros, privacy levels on. Client data never leaves prod.
 
 ## 1. Steps
-1. Copy `FORGE_V25_1_LITE_A27E_R01_PROD.xlsx` into a local working folder. If you can, avoid a synced OneDrive root. Put the fresh ACAS (Tenable.sc) CSV exports in their own input folder. Keep any other CSVs out of it, and close any of the exports that are open.
+1. Copy `FORGE_V25_1_LITE_A27J_R01_PROD.xlsx` into a local working folder. If you can, avoid a synced OneDrive root. Put the fresh ACAS (Tenable.sc) CSV exports in their own input folder. Keep any other CSVs out of it, and close any of the exports that are open.
 2. Optional: turn on Fast Data Load (Data > Get Data > Query Options > Global > Data Load). This is a per-user setting and isn't saved in the workbook.
-3. Open the workbook. On the **Lite Config** sheet, in table `tblParameters`, set the **InputFolder** row to the input folder's full path (for example `C:\FORGE_In\2026-12`). Don't add quotes. Press Enter.
-4. Open Data > **Queries & Connections**. Leave it docked so you can see all 8 queries: 6 that load and 2 that are connection-only.
+3. Open the workbook. Set the Power Query **text parameter `pInputFolder`** (the Lite Config row is an instruction, not an editable source setting):
+   - Data > Queries & Connections; edit `qry_RawSource` to open Power Query Editor.
+   - On the editor's Home tab, select **Manage Parameters** > Manage Parameters. Select `pInputFolder` and enter the full source folder path (for example `C:\FORGE_In\2026-12`) in **Current Value**, without quotes. Click OK, then **Close & Load**. If this triggers a refresh, apply the privacy prompts in step 5 and time the later Refresh All separately.
+   - Alternatively, use **Data > Get Data > Data Source Settings > Change Source** (available options vary by Excel build); if this accepts the changed folder, verify that `pInputFolder` also holds the intended folder and that `qry_RawSource` still uses `Folder.Files(pInputFolder)`. If not, use Manage Parameters. Do not hand-edit M or change connection-only queries to sheet loads.
+   - Verify parameter persistence after Save and Reopen. During native validation, use a copied mirror folder at a different path so that the original baked path does not accidentally make the test pass. Confirm privacy ON and macros absent.
+4. Open Data > **Queries & Connections**. Leave it docked so you can see the six loaded queries, the connection-only transformations, and the literal-only parameter. Do not load the parameter or supporting queries into sheets.
 5. Start a stopwatch, then click Data > **Refresh All**. The first time, Excel asks for privacy levels:
    - Input folder (File/Folder): **Organizational** > Save.
    - Current workbook: **Organizational** > Save.
@@ -26,6 +30,13 @@ Prod setup: Excel desktop, Power Query only, no Python, no macros, privacy level
 
 Claude's note on the error check: scan text can contain the literal text "#N/A", so a Ctrl+F match is not necessarily an error. A real error value shows Excel's green error triangle and its error tooltip, and IFERROR treats it as an error. Literal text does neither.
 
+### Interpreting the revised A27J outputs
+
+- High severity is orange (black text); Critical remains red. The conditional formatting survives refresh.
+- Info vulnerability records are source-only, even when a Plugin ID and scanner CVE are present. Info compliance records still go to Baseline. Scanner-closed Vulnerability/Application records have not been reclassified as informational.
+- A scanner-supplied CVE remains in CVE. If absent, context CVEs found in scanner identification/description text are displayed in Referenced CVEs, with CVE Source identifying Scanner, Referenced in text or blank. Context does not supply the finding identifier. Context text is not searched again if a scanner CVE is available.
+- The live **Not on any POAM** card subtracts genuine current-run counted source records on the three POAMs, Baseline and Needs Classification from Raw Source rows. The Baseline's historic seed counts do not count as current source records. The separate Info / Closed by scan / Other breakdown is **as of build**, not a live Info count; retargeting or refreshing does not update that text.
+
 ## 3. What's safe to report back
 - Total refresh time in seconds, from clicking Refresh All until all 6 queries show rows and the status bar is idle
 - How many CSVs were in the input folder and their total MB
@@ -37,7 +48,7 @@ Claude's note on the error check: scan text can contain the literal text "#N/A",
 ## 4. Failures that only show up in prod
 | Cause | What you see | What to do |
 |---|---|---|
-| Path with spaces, or a UNC share | DataSource.Error "could not find a part of the path", or a failed authentication prompt | Copy the CSVs to a short local path and point InputFolder at it |
+| Path with spaces, or a UNC share | DataSource.Error "could not find a part of the path", or a failed authentication prompt | Copy the CSVs to a short local path and point `pInputFolder` at it through Manage Parameters |
 | File locked (open in another program, or antivirus scanning) | "The process cannot access the file…" | Close the files and wait a few seconds after copying |
 | Group policy controls privacy levels | The privacy-level choice is greyed out or locked, and you get Formula.Firewall errors | Report exactly what you see. Your admin controls this setting. |
 | Different Excel build or locale | Expression.Error on M functions, or error cells in date or number columns | Report the build number and the locale |

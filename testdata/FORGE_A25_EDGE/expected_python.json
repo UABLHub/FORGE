@@ -35,7 +35,9 @@
         "SourceRowCount": 2,
         "ManualStateRow": null,
         "ManualStateLink": null,
-        "ManualStateNotes": null
+        "ManualStateNotes": null,
+        "Referenced CVEs": null,
+        "CVE Source": null
       },
       {
         "POAM ID": "VUL-100-03Q96K43",
@@ -62,7 +64,9 @@
         "SourceRowCount": 1,
         "ManualStateRow": null,
         "ManualStateLink": null,
-        "ManualStateNotes": null
+        "ManualStateNotes": null,
+        "Referenced CVEs": null,
+        "CVE Source": null
       },
       {
         "POAM ID": "VUL-9-ZED4E4H4",
@@ -89,7 +93,9 @@
         "SourceRowCount": 1,
         "ManualStateRow": null,
         "ManualStateLink": null,
-        "ManualStateNotes": null
+        "ManualStateNotes": null,
+        "Referenced CVEs": null,
+        "CVE Source": null
       },
       {
         "POAM ID": "VUL-ALPHA-HD18Z7K6",
@@ -116,7 +122,9 @@
         "SourceRowCount": 1,
         "ManualStateRow": null,
         "ManualStateLink": null,
-        "ManualStateNotes": null
+        "ManualStateNotes": null,
+        "Referenced CVEs": null,
+        "CVE Source": null
       }
     ],
     "Compliance POAM": [
@@ -152,7 +160,9 @@
         "SourceRowCount": 1,
         "ManualStateRow": null,
         "ManualStateLink": null,
-        "ManualStateNotes": null
+        "ManualStateNotes": null,
+        "Referenced CVEs": null,
+        "CVE Source": null
       }
     ],
     "Compliance Baseline": [
@@ -179,7 +189,10 @@
         "SourceRowCount": 1,
         "ManualStateRow": null,
         "ManualStateLink": null,
-        "ManualStateNotes": null
+        "ManualStateNotes": null,
+        "Referenced CVEs": null,
+        "CVE Source": null,
+        "CurrentSourceRowCount": 1
       }
     ]
   }
