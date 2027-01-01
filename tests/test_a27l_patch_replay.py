@@ -17,6 +17,18 @@ def recover():
     recovered = {}
     for name, (before, after, anchors) in P.PATCHES.items():
         final = (ROOT / name).read_text(encoding="utf-8")
+        # Undo the isolated A27L2 experiment before checking this earlier exact patch.
+        exp_path = ROOT / "tools/patches/a27l2_materialization.py"
+        exp_spec = importlib.util.spec_from_file_location("a27l_experiment", exp_path)
+        exp = importlib.util.module_from_spec(exp_spec)
+        exp_spec.loader.exec_module(exp)
+        if name in exp.PATCHES:
+            eb, ea, em = exp.PATCHES[name]
+            assert exp.digest(final) == ea
+            for old, new in reversed(em):
+                assert final.count(new) == 1
+                final = final.replace(new, old, 1)
+            assert exp.digest(final) == eb
         assert P.digest(final) == after
         current = final
         for old, new in reversed(anchors):

@@ -3589,10 +3589,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A27L'
-BUILD_NAME = 'FORGE Lite V25.1 A27L - prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; named diagnostic signal scans (native A/B required)'
+VERSION = 'V25.1 LITE A27L2'
+BUILD_NAME = 'FORGE Lite V25.1 A27L2 - prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; named diagnostic signal scans; isolated record expansion experiment (native A/B required)'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A27L'
+DISPLAY_VERSION = 'V25.1 A27L2'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline', 'Needs Classification']  # a26b (D3): Needs Classification is visible
 HIDDEN_SHEETS = ['Executive Summary Source', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -5816,7 +5816,7 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
     checks["cf_fallback_independent_of_active_cell"] = "app.ReferenceStyle = -4150" in _vis_src and ".Select()" not in _vis_src
     checks["pq_key_whitespace_matches_python"] = "Text.SplitAny(t, ws)" in q.get("fxNormOutput", "") and "#(00A0)" in q.get("fxNormOutput", "")
     _a26b_norm = q.get("qry_NormalizedSource", "")
-    checks["a26b_headers_resolved_once_at_schema_level"] = "HdrCanon = Record.FromList(" in _a26b_norm and _a26b_norm.find("Src = if List.IsEmpty(Singles)") < _a26b_norm.find("Records = Table.ToRecords(Src)") and _a26b_canonical_row({"plugin  output ": "x"}) == {"Plugin Output": "x"}
+    checks["a26b_headers_resolved_once_at_schema_level"] = "HdrCanon = Record.FromList(" in _a26b_norm and 0 <= _a26b_norm.find("Src = if List.IsEmpty(Singles)") < _a26b_norm.find("Make = (r as record) as record =>") < _a26b_norm.find("Table.AddColumn(Src, NormRecordName, Make, type record)") and _a26b_canonical_row({"plugin  output ": "x"}) == {"Plugin Output": "x"}
     checks["a26b_cve_list_both_lanes"] = "cve0 = fxCVEList(" in _a26b_norm and _a26b_cve_list("cve-2021-2222, CVE-2021-1111 (CVE-2021-2222).") == "CVE-2021-1111; CVE-2021-2222"
     checks["a26b_unclassified_high_to_vulnerability_poam"] = "unclassified = List.Contains({\"Critical\",\"High\"}, sev)" in _a26b_norm and _a26b_unclassified_reroute({"SourceFamily": "Unknown"}, "High", "", "")["ExpectedRoute"] == "Vulnerability POAM"
     checks["a26b_flags_column_both_lanes"] = all("Flags" in hh for hh in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS, NEEDS_CLASS_HEADERS)) and all('"Flags","FindingKey"' in q.get(n, "") for n in ("qry_VulnerabilityPOAM", "qry_CompliancePOAM", "qry_ApplicationPOAM", "qry_NeedsClassification")) and "Flags=flags" in _a26b_norm
@@ -8978,9 +8978,102 @@ def _a27l_signal_queries(q: Dict[str, str]) -> Dict[str, str]:
     return q
 
 
+# A27L2 EXPERIMENT ONLY: keep Make's record contract and original final buffer.
+# Do not bundle this change with the A27L signal-scan optimization; native A/B required.
+_A27L2_NORMALIZED_FIELDS = (
+    'SourceFamily', 'SourceProvenance', 'FindingType', 'TechnicalDomain', 'ExpectedRoute',
+    'RouteStatus', 'RouteReason', 'RouteConfidence', 'ApplicationContext', 'PPSMOverlay',
+    'Plugin ID', 'CVE', 'Referenced CVEs', 'CVE Source', 'Vulnerability Id', 'Control Reference',
+    'Compliance Title', 'Synopsis', 'Plugin Output', 'Plugin Output / Evidence', 'RemediationSteps',
+    'Host', 'IP', 'Host (IP)', 'Port', 'Protocol', 'Severity', 'CAT', 'CAT Source Field',
+    'CAT Source Value', 'Cross Reference', 'Scanner Result', 'Scanner Result Validation',
+    'First Observed', 'DueDate', 'Status', 'Justification', 'SLAStatus', 'Raw Status', 'Raw Justification',
+    'FindingKey', 'EvidenceVariantKey', 'POAMRowKey', 'Database Technology', 'Database Name',
+    'Database Instance', 'DatabaseOverlay', 'RowFlag', 'FlagReason', 'Flags', 'SourceFile',
+    'SourcePath', 'SourceRow', 'LifecycleState', 'AssignedTo', 'Milestones and Updates',
+    'TargetCompletion', 'LastModified', 'ActualCompletionDate', 'Admin Comments/Evidence', 'Last Observed',
+)
+_A27L2_RECORDS_ANCHOR = '    Records = Table.ToRecords(Src),\n'
+_A27L2_MATERIALIZATION_TAIL = (
+    '    Normalized = Table.FromRecords(List.Transform(Records, each Make(_))),\n'
+    '    Buffered = Table.Buffer(Normalized)\nin Buffered'
+)
+
+
+def _a27l2_make_record_fields(record: str) -> Tuple[str, ...]:
+    """Read only the literal final Make record at generation time, not raw input/M rows."""
+    if not record.startswith('[') or not record.endswith(']') or _m_balance_errors(record):
+        raise RuntimeError('A27L2: Make record shape not recognized')
+    depth = 0
+    in_string = False
+    start, i = 1, 0
+    fields = []
+    while i < len(record):
+        c = record[i]
+        if in_string:
+            if c == '"':
+                if i + 1 < len(record) and record[i + 1] == '"':
+                    i += 2
+                    continue
+                in_string = False
+        elif c == '"':
+            in_string = True
+        elif c in '[({':
+            depth += 1
+        elif c in '])}':
+            if depth == 1:
+                fields.append(record[start:i])
+            depth -= 1
+        elif c == ',' and depth == 1:
+            fields.append(record[start:i])
+            start = i + 1
+        i += 1
+    names = []
+    for field in fields:
+        m = re.match(r'\s*(#"(?:[^"]|"")*"|[A-Za-z_]\w*)\s*=', field)
+        if not m:
+            raise RuntimeError('A27L2: unsupported field in Make record')
+        name = m.group(1)
+        names.append(name[2:-1].replace('""', '"') if name.startswith('#"') else name)
+    return tuple(names)
+
+
+def _a27l2_materialize_normalized(q: Dict[str, str]) -> Dict[str, str]:
+    """Experimental single record column/expand; no M source access or row-level table capture added."""
+    where = 'qry_NormalizedSource (A27L2 materialization experiment)'
+    n = q['qry_NormalizedSource']
+    lead = '\n        in\n            [SourceFamily='
+    tail = _A27L2_MATERIALIZATION_TAIL
+    if n.count(lead) != 1 or not n.endswith(tail):
+        raise RuntimeError(f'A27L2: {where} final Make/materialization contract changed')
+    record = n[n.index(lead) + len(lead) - len('[SourceFamily='):-len(tail)]
+    if not record.endswith('],\n'):
+        raise RuntimeError('A27L2: Make must return one record')
+    if _a27l2_make_record_fields(record[:-2]) != _A27L2_NORMALIZED_FIELDS:
+        raise RuntimeError('A27L2: Make field names/order changed; review expand schema')
+    n = _a27b_sub(n, _A27L2_RECORDS_ANCHOR, '', where)
+    # Query-level schema lookup; candidates are n+1 unique strings for n existing
+    # columns, hence one must be unused, even with arbitrary user-export headers.
+    # Existing normalized buffer is deliberately retained to isolate this A/B variable.
+    new_tail = (
+        '    NormInputNames = List.Buffer(Table.ColumnNames(Src)),\n'
+        '    NormRecordName = List.First(List.Select(List.Transform({0..List.Count(NormInputNames)}, each "__FORGE_NORM_" & Text.From(_, "en-US")), each not List.Contains(NormInputNames, _, Comparer.OrdinalIgnoreCase))),\n'
+        '    NormRecordFields = ' + _a26b_m_list(_A27L2_NORMALIZED_FIELDS) + ',\n'
+        '    Packed = Table.SelectColumns(Table.AddColumn(Src, NormRecordName, Make, type record), {NormRecordName}),\n'
+        '    Normalized = Table.ExpandRecordColumn(Packed, NormRecordName, NormRecordFields, NormRecordFields),\n'
+        '    Buffered = Table.Buffer(Normalized)\n'
+        'in if Table.IsEmpty(Buffered) then #table({}, {}) else Buffered'
+    )
+    n = _a27b_sub(n, tail, new_tail, where)
+    out = dict(q)
+    out['qry_NormalizedSource'] = n
+    return out
+
+
 def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
     q = _a27j_info_vulnerability(_a27j_raw_parameter(_a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book))), input_dir))
     q = _a27l_signal_queries(_a27j_cve_queries(q))
+    q = _a27l2_materialize_normalized(q)  # isolated native A/B experiment
     defects = [f'{name}: {err}' for name, body in q.items() for err in _m_balance_errors(body)]
     if defects:
         raise RuntimeError('a27b: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))
