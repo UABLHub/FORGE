@@ -150,7 +150,12 @@ def normalize_cat(cat: Any, severity: Any='') -> str:
     return _bounded_cat_match_lenient(cat)
 
 def _bounded_cat_match(v: Any) -> str:
-    raw = ' ' + safe_text(v).upper() + ' '
+    value = safe_text(v)
+    # No accepted strict CAT form lacks this contiguous ASCII prefix. Preserve
+    # the existing positive grammar and bare lenient Tier1 forms.
+    if not re.search('CAT', value, re.I | re.ASCII):
+        return 'Unknown'
+    raw = ' ' + value.upper() + ' '
     for ch in '#|:-,;.()[]/\\\t\r\n\v\f':
         raw = raw.replace(ch, ' ')
     while '  ' in raw:
@@ -221,11 +226,11 @@ def parse_scanner_result(output: Any) -> str:
     """Recognize a Result: line, not arbitrary mentions in description/evidence."""
     values = set()
     for line in safe_text(output).splitlines():
-        line = line.strip().upper()
-        if line.startswith("RESULT:"):
+        line = line.strip()
+        if line[:7].upper() == "RESULT:":
             tokens = line[len("RESULT:"):].strip().split()
-            if tokens and tokens[0] in _SCANNER_RESULTS:
-                values.add(tokens[0])
+            if tokens and tokens[0].upper() in _SCANNER_RESULTS:
+                values.add(tokens[0].upper())
     return "; ".join(sorted(values))
 
 
@@ -368,6 +373,81 @@ def find_family(row: Dict[str, Any]) -> Tuple[str, bool, bool, bool]:
     if ppsm:
         return ('PPSM', ppsm, app, db)
     return ('Unknown', ppsm, app, db)
+
+# A27L: named-column diagnostic signals shared with qry_NormalizedSource. These
+# overlays describe technical context; they do not select a POAM family or identity.
+_A27L_DB_ENGINE_FIELDS = ('DB Engine', 'Database Engine', 'DBMS', 'Database Type')
+_A27L_DB_EXPLICIT_FIELDS = ('Database', 'Database Name', 'DB Name', 'DBMS', 'Database Engine', 'DB Engine',
+                           'Database Instance', 'DB Instance', 'Schema', 'SID', 'Service Name', 'Database Type')
+_A27L_DB_SIGNAL_FIELDS = ('SourceFile', 'Scanner', 'Scanner Name', 'Tool', 'Scan Type', 'ScanType', 'Type', 'Report Type',
+                         'Policy', 'Policy Name', 'Profile', 'Benchmark', 'Family', 'Plugin Family',
+                         'Technology', 'Platform', 'Product', 'Plugin Name', 'Synopsis', 'Description', 'Name', 'Title',
+                         'Rule Title', 'STIG Rule Title', 'Control Title', 'Check Title') + _A27L_DB_EXPLICIT_FIELDS
+_A27L_DB_ENGINES = (('SQL SERVER', 'SQL Server'), ('MSSQL', 'SQL Server'), ('ORACLE', 'Oracle'),
+                   ('POSTGRESQL', 'PostgreSQL'), ('POSTGRES', 'PostgreSQL'), ('MYSQL', 'MySQL'),
+                   ('MARIADB', 'MariaDB'), ('MONGODB', 'MongoDB'), ('DB2', 'DB2'), ('SYBASE', 'Sybase'),
+                   ('REDIS', 'Redis'), ('CASSANDRA', 'Cassandra'), ('ELASTICSEARCH', 'Elasticsearch'),
+                   ('AURORA', 'AWS Aurora'), ('RDS', 'AWS RDS'), ('DYNAMODB', 'DynamoDB'),
+                   ('NEPTUNE', 'Neptune'), ('REDSHIFT', 'Redshift'))
+_A27L_APP_EXPLICIT_FIELDS = ('Application', 'App Name', 'Application Name', 'Application URL')
+_A27L_APP_SIGNAL_FIELDS = ('Product', 'Package', 'Package Name', 'Technology')
+_A27L_APP_MARKERS = ('\\APPLICATION\\', '/APPLICATION/', 'BROWSER', 'WEB APPLICATION', 'MIDDLEWARE')
+_A27L_LEGACY_SIGNAL_FIELDS = tuple(dict.fromkeys(_A27L_DB_SIGNAL_FIELDS + _A27L_APP_EXPLICIT_FIELDS + _A27L_APP_SIGNAL_FIELDS +
+                                              ('Cross References', 'Control Reference', 'CCI', 'CVE', 'CVE ID')))
+_A27L_DB_MARKERS_RE = re.compile('|'.join(map(re.escape, DB_MARKERS)), re.I | re.ASCII)
+_A27L_DB_ENGINE_RE = tuple((re.compile(re.escape(token), re.I | re.ASCII), label) for token, label in _A27L_DB_ENGINES)
+_A27L_APP_MARKERS_RE = re.compile('|'.join(map(re.escape, _A27L_APP_MARKERS)), re.I | re.ASCII)
+_A27L_LEGACY_COMP_RE = re.compile('STIG|COMPLIANCE|CONTROL|CCI-', re.I | re.ASCII)
+_A27L_LEGACY_APP_RE = re.compile('APPLICATION|CONTAINER|CLOUD|REGISTRY', re.I | re.ASCII)
+_A27L_LEGACY_VULN_RE = re.compile('VULNERABILITY|PLUGIN', re.I | re.ASCII)
+_A27L_PPSM_RE = re.compile('PPSM', re.I | re.ASCII)
+
+
+def _a27l_named_values(row: Dict[str, Any], fields: Iterable[str]) -> Tuple[str, ...]:
+    """Active Lite rows already have canonical headers; no whole-row dictionary or string copy."""
+    return tuple(v for name in fields if (v := safe_text(row.get(name))))
+
+
+def _a27l_db_context(row: Dict[str, Any]) -> Tuple[bool, str]:
+    """Explicit scanner DB engine wins; named signal text otherwise supplies a diagnostic label."""
+    explicit_engine = next(iter(_a27l_named_values(row, _A27L_DB_ENGINE_FIELDS)), '')
+    if explicit_engine:
+        return True, explicit_engine
+    values = _a27l_named_values(row, _A27L_DB_SIGNAL_FIELDS)
+    for pattern, label in _A27L_DB_ENGINE_RE:
+        if any(pattern.search(v) for v in values):
+            return True, label
+    db = bool(_a27l_named_values(row, _A27L_DB_EXPLICIT_FIELDS)) or any(_A27L_DB_MARKERS_RE.search(v) for v in values)
+    return db, 'Database' if db else ''
+
+
+def _a27l_app_context(row: Dict[str, Any]) -> bool:
+    return bool(_a27l_named_values(row, _A27L_APP_EXPLICIT_FIELDS)) or any(
+        _A27L_APP_MARKERS_RE.search(v) for v in _a27l_named_values(row, _A27L_APP_SIGNAL_FIELDS))
+
+
+def _a27l_lite_base_signals(row: Dict[str, Any]) -> Tuple[str, bool, bool, bool, str]:
+    """Temporary family for the legacy row initializer, not the final a26b/A27J route.
+    Skip arbitrary evidence/notes/path scans; final family and keys are rebuilt by v25.
+    """
+    vals = _a27l_named_values(row, _A27L_LEGACY_SIGNAL_FIELDS)
+    app = any(_A27L_LEGACY_APP_RE.search(v) for v in vals)
+    db, engine = _a27l_db_context(row)
+    cci = get_first(row, 'CCI', 'Control Reference', 'Rule ID', 'STIG ID', 'Control ID', 'Control Number', 'Vuln ID', 'Requirement ID', 'Check ID')
+    pkg = bool(get_first(row, 'Vulnerable package', 'Vulnerable Package', 'Package', 'Package Name', 'Affected Package'))
+    fix = bool(get_first(row, 'Fixed in', 'Fixed In', 'Fix available', 'Fix Available', 'Exploit available', 'Exploit Available'))
+    cve = get_first(row, 'CVE', 'CVE ID', 'CVE_ID')
+    ppsm = bool(get_first(row, 'Port', 'Port Number') or get_first(row, 'Protocol', 'Transport')) or any(_A27L_PPSM_RE.search(v) for v in vals)
+    if cci or any(_A27L_LEGACY_COMP_RE.search(v) for v in vals):
+        family = 'Compliance'
+    elif pkg and fix:
+        family, app = 'Application', True
+    elif cve or any(_A27L_LEGACY_VULN_RE.search(v) for v in vals):
+        family = 'Vulnerability'
+    else:
+        family = 'Application' if app else 'Database' if db else 'PPSM' if ppsm else 'Unknown'
+    return family, ppsm, app, db, engine
+
 
 def make_finding_key(row: Dict[str, Any]) -> str:
     fam = row.get('SourceFamily', '')
@@ -867,10 +947,15 @@ def apply_manual_to_row(row: Dict[str, Any], manual: Dict[str, Dict[str, Any]]) 
         if v:
             row[field] = v
 
-def _rc9_base_normalize_rows_impl(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], prev_history: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _rc9_base_normalize_rows_impl(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], prev_history: Dict[str, Dict[str, Any]], *, lite_named_signals: bool=False) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for rr in raw_rows:
-        fam, ppsm_overlay, app_overlay, db_overlay = find_family(rr)
+        if lite_named_signals:
+            fam, ppsm_overlay, app_overlay, db_overlay, db_engine = _a27l_lite_base_signals(rr)
+        else:
+            fam, ppsm_overlay, app_overlay, db_overlay = find_family(rr)
+            raw_all_text = ' '.join((safe_text(v) for v in rr.values()))
+            db_engine = get_first(rr, 'DB Engine', 'Database Engine', 'DBMS', 'Database Type', 'Technology', 'Platform', 'Product') or detect_db_engine(raw_all_text)
         plugin = normalize_plugin_id(get_first(rr, 'Plugin ID', 'Plugin', 'Plugin_ID', 'ACAS Plugin ID', 'Nessus Plugin ID', 'Tenable Plugin ID', 'QID', 'Finding ID', 'Scanner Finding ID'))
         cve = get_first(rr, 'CVE', 'CVE ID')
         _raw_ctrl = get_first(rr, 'Control Reference', 'Rule ID', 'STIG ID', 'CCI', 'Control ID', 'Control Number', 'Vuln ID', 'Requirement ID', 'Check ID', 'Rule_ID', 'CCI ID', 'Stigid', 'Vuln_ID')
@@ -882,8 +967,6 @@ def _rc9_base_normalize_rows_impl(raw_rows: List[Dict[str, Any]], manual: Dict[s
         host = get_first(rr, 'Host', 'Hostname', 'DNS Name', 'Asset', 'NetBIOS Name')
         ip = get_first(rr, 'IP', 'IP Address', 'Host IP', 'IPv4')
         hostip = f'{host} ({ip})' if host and ip else host or ip
-        raw_all_text = ' '.join((safe_text(v) for v in rr.values()))
-        db_engine = get_first(rr, 'DB Engine', 'Database Engine', 'DBMS', 'Database Type', 'Technology', 'Platform', 'Product') or detect_db_engine(raw_all_text)
         db_name = get_first(rr, 'Database Name', 'DB Name', 'Database', 'Schema', 'Catalog', 'SID')
         db_instance = get_first(rr, 'Database Instance', 'DB Instance', 'Instance', 'Instance Name', 'Server Instance', 'Service Name')
         sev = normalize_severity(get_first(rr, 'Severity', 'Risk', 'Risk Factor'))
@@ -2573,8 +2656,12 @@ def _first_non_cve_text(rr: Dict[str, Any], *names: str) -> str:
             return v
     return ''
 
-def _normalize_rows_mature_base(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], prev_history: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
-    rows = _rc9_base_normalize_rows(raw_rows, manual, prev_history)
+def _normalize_rows_mature_base(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], prev_history: Dict[str, Dict[str, Any]], *, lite_named_signals: bool=False) -> List[Dict[str, Any]]:
+    rows = _rc9_base_normalize_rows(raw_rows, manual, prev_history, lite_named_signals=lite_named_signals)
+    if lite_named_signals:
+        # v25 replaces all the old strict-app CVE, title, ID and context fields below.
+        # Avoid discarded fallback CVE scans outside A27J's narrow approved field set.
+        return rows
     for rr, row in zip(raw_rows, rows):
         strict_app = _strict_application_flag_raw(rr)
         row['_ApplicationOverlay'] = strict_app
@@ -3124,8 +3211,7 @@ def _v25_explicit_app_id(row: Dict[str, Any]) -> str:
     return ''
 
 def _v25_application_context(row: Dict[str, Any]) -> bool:
-    text = ' '.join([get_first(row, 'Application', 'App Name', 'Application Name', 'Application URL'), get_first(row, 'Product', 'Package', 'Package Name', 'Technology'), get_first(row, 'Plugin Output', 'Plugin Text', 'Evidence', 'Output')]).upper()
-    return bool(get_first(row, 'Application', 'App Name', 'Application Name', 'Application URL')) or any((x in text for x in ('\\APPLICATION\\', '/APPLICATION/', 'BROWSER', 'WEB APPLICATION', 'MIDDLEWARE')))
+    return _a27l_app_context(row)
 
 def _v25_classify_raw(row: Dict[str, Any], severity: str, cve: str, control: str, plugin: str, remediation: str) -> Dict[str, str]:
     provenance = _v25_detect_provenance(row)
@@ -3182,7 +3268,7 @@ def _v25_classify_raw(row: Dict[str, Any], severity: str, cve: str, control: str
 _normalize_rows_mature_base = _normalize_rows_mature_base
 
 def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], prev_history: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
-    rows = _normalize_rows_mature_base(raw_rows, manual, prev_history)
+    rows = _normalize_rows_mature_base(raw_rows, manual, prev_history, lite_named_signals=True)
     out: List[Dict[str, Any]] = []
     for rr, row in zip(raw_rows, rows):
         cve, referenced_cves, cve_source = _a27j_cve_from_row(rr)
@@ -3220,7 +3306,7 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
         row['_ApplicationOverlay'] = False
         row['ApplicationOverlay'] = ''
         row['PPSMOverlay'] = 'TRUE' if get_first(rr, 'Port', 'Port Number', 'Port_Number') or get_first(rr, 'Protocol', 'Transport', 'Transport Protocol') or 'PPSM' in _a26b_ascii_upper(get_first(rr, 'SourceFile', 'Scan Type', 'Type')) else ''  # a26b: never SourcePath
-        db_context = bool(row.get('_DatabaseOverlay')) or is_database_scan(rr)
+        db_context = bool(row.get('_DatabaseOverlay'))  # already calculated once from named fields
         row['TechnicalDomain'] = 'Database' if db_context else 'Application' if row['ApplicationContext'] else 'General'
         cat_val, cat_field, cat_value = extract_cat(rr)
         row['CAT'] = cat_val
@@ -3503,10 +3589,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A27J'
-BUILD_NAME = 'FORGE Lite V25.1 A27J - prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
+VERSION = 'V25.1 LITE A27L'
+BUILD_NAME = 'FORGE Lite V25.1 A27L - prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; named diagnostic signal scans (native A/B required)'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A27J'
+DISPLAY_VERSION = 'V25.1 A27L'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline', 'Needs Classification']  # a26b (D3): Needs Classification is visible
 HIDDEN_SHEETS = ['Executive Summary Source', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3584,11 +3670,15 @@ def _lite_infer_remediation_from_raw(row: Dict[str, Any]) -> str:
         return _lite_clean_remediation_text(explicit)
     for key, value in row.items():
         name = safe_text(key)
-        val = _lite_clean_remediation_text(value)
-        if not val or not name:
+        if not name:
             continue
         upper_name = name.upper()
         if _LITE_REMEDIATION_HEADER_RE.search(upper_name):
+            # Only a matching header can contribute here; avoid cleaning entire
+            # unrelated evidence values before noticing their header is not a remedy.
+            val = _lite_clean_remediation_text(value)
+            if not val:
+                continue
             if 'VERSION' in upper_name or 'FIXED IN' in upper_name:
                 return _lite_version_instruction(name, val)
             return val
@@ -3908,7 +3998,7 @@ def _a26b_control_match(u: str) -> Tuple[int, int]:
 def _a26b_control_from_text(value: Any) -> str:
     """Best control reference in one field: highest-priority form (CCI, SV, V, SRG, SQL, Oracle, noCCE, NIST), first in text order."""
     text = safe_text(value)
-    if not text:
+    if not text or ('-' not in text and ':' not in text):
         return ''
     table = {ord(c): ' ' for c in _A26B_CONTROL_DELIMS}
     best: Optional[Tuple[int, str]] = None
@@ -8810,9 +8900,87 @@ def _a27j_cve_queries(q: Dict[str, str]) -> Dict[str, str]:
     return q
 
 
+def _a27l_signal_queries(q: Dict[str, str]) -> Dict[str, str]:
+    n = q['qry_NormalizedSource']
+    w = 'qry_NormalizedSource (A27L named signals)'
+    n = _a27b_sub(n,
+        '            allTextValues = List.Select(List.Transform(Record.FieldValues(r), each fxSafeText(_)), each _ <> ""),\n'
+        '            allText = Text.Upper(Text.Start(Text.Combine(allTextValues, " "), 3000), "en-US"),\n', '', w)
+    n = _a27b_sub(n,
+        '            metaCount = List.Count(List.Select(List.Transform({"SourceFile","SourcePath","SourceRow","ImportStatus","ImportError"}, (nm) => fxSafeText(Record.FieldOrDefault(r, nm, null))), each _ <> "")),\n'
+        '            // a27b: metaCount is read only for rows with at most 5 non-empty fields (M `and` short-circuits; let is lazy)\n'
+        '            blank = List.Count(allTextValues) <= 5 and List.Count(allTextValues) <= metaCount,',
+        '            // A27L: ordinary identified rows need no all-field emptiness scan; retain arbitrary nonmetadata content on the rare fallback.\n'
+        '            blank = plugin0 = "" and cve = "" and sev0 = "" and title0 = "" and output = "" and\n'
+        f'                not List.AnyTrue(List.Transform(Record.FieldValues(Record.RemoveFields(r,{_a26b_m_list(A27B_METADATA_COLUMNS)},MissingField.Ignore)), each fxSafeText(_) <> "")),', w)
+    old = (
+        '            appContextText = Text.Upper(Text.Combine({fxFirstField(r,{"Application","App Name","Application Name","Application URL"}), fxFirstField(r,{"Product","Package","Package Name","Technology"}), output}," "), "en-US"),\n'
+        '            appContext = fxFirstField(r,{"Application","App Name","Application Name","Application URL"})<>"" or Text.Contains(appContextText,"\\APPLICATION\\") or Text.Contains(appContextText,"/APPLICATION/") or Text.Contains(appContextText,"BROWSER") or Text.Contains(appContextText,"WEB APPLICATION"),\n'
+        '            dbFlag = fxFirstField(r,{"Database","Database Name","DB Name","DBMS","Database Engine","DB Engine","Database Instance","DB Instance","Schema","SID","Service Name"})<>"" or Text.Contains(allText,"SQL SERVER") or Text.Contains(allText,"MSSQL") or Text.Contains(allText,"ORACLE") or Text.Contains(allText,"POSTGRES") or Text.Contains(allText,"MYSQL") or Text.Contains(allText,"MONGODB"),\n'
+        '            dbEngine = if Text.Contains(allText,"SQL SERVER") or Text.Contains(allText,"MSSQL") then "SQL Server" else if Text.Contains(allText,"ORACLE") then "Oracle" else if Text.Contains(allText,"POSTGRES") then "PostgreSQL" else if Text.Contains(allText,"MYSQL") then "MySQL" else if Text.Contains(allText,"MONGODB") then "MongoDB" else if dbFlag then "Database" else "",')
+    new = (
+        '            // A27L: diagnostic overlays use named signal fields, not generic evidence, notes or SourcePath.\n'
+        '            signalValues = (names as list) as list => List.Select(List.Transform(names, (nm) => fxSafeText(Record.FieldOrDefault(r,nm,null))), each _ <> ""),\n'
+        '            hasSignal = (values as list, marker as text) as logical => List.AnyTrue(List.Transform(values, each Text.Contains(_,marker,Comparer.OrdinalIgnoreCase))),\n'
+        f'            appValues = List.Buffer(signalValues({_a26b_m_list(_A27L_APP_SIGNAL_FIELDS)})),\n'
+        f'            appContext = fxFirstField(r,{_a26b_m_list(_A27L_APP_EXPLICIT_FIELDS)}) <> "" or List.AnyTrue(List.Transform({_a26b_m_list(_A27L_APP_MARKERS)}, each hasSignal(appValues,_))),\n'
+        f'            dbExplicit = fxFirstField(r,{_a26b_m_list(_A27L_DB_ENGINE_FIELDS)}),\n'
+        f'            dbValues = List.Buffer(signalValues({_a26b_m_list(_A27L_DB_SIGNAL_FIELDS)})),\n'
+        '            dbEnginePairs = {' + ','.join(_a26b_m_list(pair) for pair in _A27L_DB_ENGINES) + '},\n'
+        '            dbHit = if dbExplicit <> "" then null else List.First(List.Select(dbEnginePairs, (pair) => hasSignal(dbValues,pair{0})), null),\n'
+        f'            dbFlag = dbExplicit <> "" or dbHit <> null or fxFirstField(r,{_a26b_m_list(_A27L_DB_EXPLICIT_FIELDS)}) <> "" or List.AnyTrue(List.Transform({_a26b_m_list(DB_MARKERS)}, each hasSignal(dbValues,_))),\n'
+        '            dbEngine = if dbExplicit <> "" then dbExplicit else if dbHit <> null then dbHit{1} else if dbFlag then "Database" else "",')
+    n = _a27b_sub(n, old, new, w)
+    n = _a27b_sub(n, 'Text.Contains(Text.Upper(fxFirstField(r,{"SourceFile","Scan Type","Type"}), "en-US"),"PPSM")',
+                  'Text.Contains(fxFirstField(r,{"SourceFile","Scan Type","Type"}),"PPSM",Comparer.OrdinalIgnoreCase)', w)
+    q['qry_NormalizedSource'] = n
+
+    # Provenance and identifier rules unchanged. Existing strict CAT and control
+    # grammars only skip the text transforms when their mandatory head/delimiter is absent.
+    t = q['fxControlFromText']
+    q['fxControlFromText'] = _a27b_sub(t,
+        '    toks = List.Select(Text.SplitAny(fxSafeText(value), delims), each _ <> "" and Text.Length(_) <= 64 and (Text.Contains(_, "-") or Text.Contains(_, ":"))),',
+        '    text = fxSafeText(value),\n'
+        '    toks = if not Text.Contains(text,"-") and not Text.Contains(text,":") then {} else List.Select(Text.SplitAny(text, delims), each _ <> "" and Text.Length(_) <= 64 and (Text.Contains(_, "-") or Text.Contains(_, ":"))),', 'fxControlFromText (A27L)')
+    t = q['fxExtractCAT']
+    t = _a27b_sub(t, 'Bounded = (v as any) as text => let Raw = " " & Text.Upper(fxSafeText(v), "en-US") & " ",',
+                  'Bounded = (v as any) as text => let value = fxSafeText(v) in if not Text.Contains(value,"CAT",Comparer.OrdinalIgnoreCase) then "Unknown" else let Raw = " " & Text.Upper(value, "en-US") & " ",',
+                  'fxExtractCAT (A27L strict)')
+    # Same first match in the same named field order, without evaluating every later field.
+    for tier in ('Lenient', 'Strict'):
+        old = (' Hs = List.Select(Ms, each _[Match] <> "Unknown") in if List.Count(Hs) > 0 then Hs{0} else [Field="", Value="", Match="Unknown"]')
+        # distinguish the two anchors by their distinct matcher call.
+        old = ('BoundedLenient(v)' if tier == 'Lenient' else 'Bounded(v)') + ' else "Unknown")]),' + old
+        t = _a27b_sub(t, old, old[:old.index(' in if List.Count(Hs)')] + ' in List.First(Hs, [Field="", Value="", Match="Unknown"])', 'fxExtractCAT (A27L ' + tier + ')')
+    q['fxExtractCAT'] = t
+
+    # Scanner Result may occur anywhere: trim full lines but do not uppercase every
+    # line's evidence. Only the token following a Result: line is uppercased.
+    t = q['fxScannerResult']
+    t = _a27b_sub(t, '    Lines = List.Transform(Lines.FromText(fxSafeText(output)), each Text.Upper(Text.Trim(_), "en-US")),\n'
+                  '    ResultLines = List.Select(Lines, each Text.StartsWith(_, "RESULT:")),',
+                  '    Lines = List.Transform(Lines.FromText(fxSafeText(output)), each Text.Trim(_)),\n'
+                  '    ResultLines = List.Select(Lines, each Text.StartsWith(_, "RESULT:", Comparer.OrdinalIgnoreCase)),', 'fxScannerResult (A27L lines)')
+    q['fxScannerResult'] = _a27b_sub(t, 'then "" else parts{0}),', 'then "" else Text.Upper(parts{0},"en-US")),', 'fxScannerResult (A27L tokens)')
+
+    # Preserve the inherited remediation fallback (a remedy may be in an unusual
+    # header). Search first hit lazily and do not uppercase the evidence/cue copy.
+    t = q['fxInferRemediation']
+    t = _a27b_sub(t, '    HasCue = (t as text) as logical => let u=Text.Upper(t, "en-US") in List.AnyTrue(List.Transform(CueTokens, each Text.Contains(u,_))),',
+                  '    HasCue = (t as text) as logical => List.AnyTrue(List.Transform(CueTokens, each Text.Contains(t,_,Comparer.OrdinalIgnoreCase))),', 'fxInferRemediation (A27L cue)')
+    t = _a27b_sub(t, '    Dynamic = if List.Count(DynamicValues)>0 then DynamicValues{0} else [Name="",Value=""],',
+                  '    Dynamic = List.First(DynamicValues,[Name="",Value=""]),', 'fxInferRemediation (A27L dynamic)')
+    t = _a27b_sub(t, '    CueText0 = if List.Count(CueValues)>0 then CueValues{0} else if List.Count(AnyCueValues)>0 then AnyCueValues{0} else "",',
+                  '    NamedCue = List.First(CueValues,""),\n'
+                  '    CueText0 = if NamedCue <> "" then NamedCue else List.First(AnyCueValues,""),', 'fxInferRemediation (A27L first)')
+    q['fxInferRemediation'] = _a27b_sub(t, '    CueText = if List.Count(CueLineHits)>0 then Text.Start(CueLineHits{0},1200) else if CueText0<>"" then Text.Start(CueText0,1200) else "",',
+                  '    CueText = Text.Start(List.First(CueLineHits,CueText0),1200),', 'fxInferRemediation (A27L lines)')
+    return q
+
+
 def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
     q = _a27j_info_vulnerability(_a27j_raw_parameter(_a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book))), input_dir))
-    q = _a27j_cve_queries(q)
+    q = _a27l_signal_queries(_a27j_cve_queries(q))
     defects = [f'{name}: {err}' for name, body in q.items() for err in _m_balance_errors(body)]
     if defects:
         raise RuntimeError('a27b: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))
