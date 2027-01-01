@@ -296,7 +296,7 @@ def m_canonical_table(cols, rows):
     n = Q["qry_NormalizedSource"]
     for frag in ("HdrCanon = Record.FromList(", "DupTargets = List.Select(List.Distinct(SrcTargets)",
                  'List.First(List.Select(List.Transform(cols, (c) => Record.Field(row, c)), (v) => fxSafeText(v) <> ""), "")',
-                 "Src = if List.IsEmpty(Singles) then Merged else Table.RenameColumns(Merged, Singles),\n    Records = Table.ToRecords(Src),",
+                 "Src = if List.IsEmpty(Singles) then Merged else Table.RenameColumns(Merged, Singles),\n    Make = (r as record) as record =>",
                  "HdrCopy = (c as text) as number", "if ca <> cb then Value.Compare(ca, cb) else if ea <> eb then Value.Compare(ea, eb) else Comparer.Ordinal(a, b)"):
         assert frag in n, frag
     i = n.index("HdrCanon = Record.FromList(") + len("HdrCanon = Record.FromList(")
