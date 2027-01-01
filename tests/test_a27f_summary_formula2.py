@@ -39,7 +39,7 @@ def test_falls_back_to_formula_without_formula2():
 
 
 def test_version_and_patch_refuses_second_run():
-    assert fl.VERSION == "V25.1 LITE A27L"
+    assert fl.VERSION == "V25.1 LITE A27L3"
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "patches" / "a27f_summary_formula2.py"), str(ROOT)],
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 1 and "refused" in r.stderr
