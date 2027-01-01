@@ -1,5 +1,7 @@
 # A27L3: isolated normalization-buffer experiment
 
+Workbook version: **V25.1 LITE A27LB** (the isolated A27L3 experiment; the existing gate requires an alphabetic suffix).
+
 **DRAFT / NEEDS NATIVE A/B.** Apply only to A27L (named signal scanning), not
 on top of A27L2's record-materialization experiment. Keep the production branch
 frozen. This change is deliberately not a claim of improved native refresh time.
