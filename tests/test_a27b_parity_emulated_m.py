@@ -251,15 +251,15 @@ def m_d3(row_canon, family0, plugin0, cve, sev):
     anchor("qry_NormalizedSource",
            'metaCount = List.Count(List.Select(List.Transform({"SourceFile","SourcePath","SourceRow","ImportStatus","ImportError"}, (nm) => fxSafeText(Record.FieldOrDefault(r, nm, null))), each _ <> "")),',
            "blank = List.Count(allTextValues) <= 5 and List.Count(allTextValues) <= metaCount,",
-           'noId = plugin0 = "" and cve = "" and List.Contains({"Vulnerability","Unknown","Informational"}, family0),',
+           'noId = not inspector and plugin0 = "" and cve = "" and List.Contains({"Vulnerability","Unknown","Informational"}, family0),',
            'unclassified = List.Contains({"Critical","High"}, sev) and noId and not blank,',
            'needsClass = noId and not blank and not unclassified and family0 <> "Unknown",',
            'family = if blank then "Informational" else if unclassified then "Vulnerability" else if needsClass then "Unknown" else family0,',
-           'infoVuln = family="Vulnerability" and sev="Info"',
-           'routeStatus = if infoVuln then "Informational Only"',
-           'expected0 = if infoVuln then "Source Pivot Only"',
-           'confidence = if unclassified or needsClass or blank then "Low"',
-           f'routeReason = if infoVuln then "{G.A27J_INFO_VULN_REASON}"', f'else if blank then "{G.A27B_REASON_BLANK}"', f'else if needsClass then "{G.A27B_REASON_NEEDS_CLASS}"',
+           'infoVuln = family="Vulnerability" and sev="Info" and inspectorScanStatus<>"SUPPRESSED"',
+           'routeStatus = if inspectorScanStatus="CLOSED" then "Closed by scan" else if infoVuln then "Informational Only"',
+           'expected0 = if inspectorScanStatus="CLOSED" then "Source Pivot Only" else if infoVuln then "Source Pivot Only"',
+           'confidence = if unclassified or needsClass or blank or (inspector and family = "Unknown") then "Low"',
+           f'else if infoVuln then "{G.A27J_INFO_VULN_REASON}"', f'else if blank then "{G.A27B_REASON_BLANK}"', f'else if needsClass then "{G.A27B_REASON_NEEDS_CLASS}"',
            'allTextValues = List.Select(List.Transform(Record.FieldValues(r), each fxSafeText(_)), each _ <> ""),')
     all_text = sum(1 for v in row_canon.values() if m_safe_text(v))
     meta = sum(1 for k in G.A27B_METADATA_COLUMNS if m_safe_text(row_canon.get(k)))

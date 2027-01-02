@@ -15,6 +15,18 @@ def recover():
     recovered={}
     for name,(before,after,anchors) in P.PATCHES.items():
         final=(ROOT/name).read_text(encoding="utf-8")
+        # Reverse the A27K patch before proving exact historical A27J replay.
+        later_path = ROOT / "tools/patches/a27k_inspector.py"
+        later_spec = importlib.util.spec_from_file_location("a27k_later", later_path)
+        later = importlib.util.module_from_spec(later_spec)
+        later_spec.loader.exec_module(later)
+        if name in later.PATCHES:
+            lb, la, lm = later.PATCHES[name]
+            assert later.digest(final) == la
+            for old, new in reversed(lm):
+                assert final.count(new) == 1
+                final = final.replace(new, old, 1)
+            assert later.digest(final) == lb
         assert P.digest(final)==after
         cur=final
         for old,new in reversed(anchors):

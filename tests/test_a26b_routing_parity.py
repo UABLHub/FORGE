@@ -118,7 +118,7 @@ def m_cve_list(value):
 def m_cve_provenance(r):
     anchor("qry_NormalizedSource", 'cve0 = fxCVEList(fxFirstField(r,{"CVE","CVE ID","CVE_ID"})),',
            'cve = if cve0 <> "" then cve0 else inspectorCve',
-           'inspectorId <> "" and (inspectorType or Text.Contains(inspectorContext," AWS INSPECTOR ") or Text.Contains(inspectorContext," AMAZON INSPECTOR "))',
+           'inspectorId <> "" and inspector',
            'if cve <> "" then "" else fxCVEList(Text.Combine(List.Transform({"Name","Title","Finding ID","Vulnerability Id","Cross References","Description","Synopsis"}, (nm) => fxFirstField(r,{nm}))," "))',
            'cveSource = if cve <> "" then "Scanner" else if referencedCves0 <> "" then "Referenced in text" else ""',
            'CVE=cve, #"Referenced CVEs"=referencedCves, #"CVE Source"=cveSource')
@@ -128,9 +128,12 @@ def m_cve_provenance(r):
     vid = m_first_field(r, ["Vulnerability Id"])
     if vid:
         rt = m_ascii_upper(m_first_field(r, ["Resource Type"]))
-        ctx = m_words(" ".join(m_first_field(r, names) for names in (
-            ["SourceFile"], ["Scanner", "Scanner Name", "Tool", "Product"], ["Scan Type", "ScanType", "Type", "Report Type"])))
-        if rt in ("AWS_ECR_CONTAINER_IMAGE", "AWS_LAMBDA_FUNCTION", "AWS_EC2_INSTANCE") or " AWS INSPECTOR " in ctx or " AMAZON INSPECTOR " in ctx:
+        anchor("fxA27KIsInspector", 'schema = V({"Resource ID"}) <> "" and V({"Vulnerability Id","Vendor Severity"}) <> ""',
+               'or schema or Text.Contains(ctx," AWS INSPECTOR ") or Text.Contains(ctx," AMAZON INSPECTOR ")')
+        ctx = m_words(" ".join(m_first_field(r, names) for names in G._A27K_VENDOR_HINT_FIELDS))
+        schema = (m_first_field(r, ["Resource ID"]) and m_first_field(r, ["Vulnerability Id", "Vendor Severity"])
+                  and m_first_field(r, G._A27K_INSPECTOR_SCHEMA_FIELDS))
+        if rt in ("AWS_ECR_CONTAINER_IMAGE", "AWS_LAMBDA_FUNCTION", "AWS_EC2_INSTANCE") or schema or " AWS INSPECTOR " in ctx or " AMAZON INSPECTOR " in ctx:
             icve = m_cve_list(vid)
             if icve:
                 return icve, "", "Scanner"

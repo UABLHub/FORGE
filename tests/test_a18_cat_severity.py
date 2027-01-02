@@ -25,4 +25,4 @@ def test_cat_severity_m_contract():
     assert 'else if Sev' not in q['fxNormalizeCAT']
     assert 'FullRowFallback' not in q['fxExtractCAT']
     assert 'catInfo = fxExtractCAT(r)' in q['qry_NormalizedSource']
-    assert 'sev = fxNormalizeSeverity(sev0)' in q['qry_NormalizedSource']
+    assert 'sev = if inspector then fxA27KInspectorSeverity(sev0) else fxNormalizeSeverity(sev0)' in q['qry_NormalizedSource']

@@ -40,12 +40,17 @@ def m_lifecycle(r, is_comp, run_date, window):
            'if cdText = "" then "ClosureDate missing" else if cd = null then "ClosureDate is not a date" else if cd > runDate then "ClosureDate is in the future" else ""',
            'computed = if firstObs <> null and firstObs <> "" and firstObs >= NewCutoff then "New" else "Open"',  # a27a: no Reopened (D6)
            'ms = fxAsciiUpper(fxSafeText(r[_ManualStatus]))',
+           'suppressed = r[_InspectorSuppressed] = true', 'valid = closeReq and not suppressed and List.IsEmpty(reasons)',
+           'status = if suppressed then "Suppressed"', 'check = if suppressed then (if closeReq then "Rejected: Suppressed in AWS Inspector" else "")',
            'notConfirmed = valid and hasLast and lastObs > cd', 'else if ms = "IN PROGRESS" then "In Progress"',
            'else if ms = "OPEN" then "Open"', '"Rejected: " & Text.Combine(reasons, "; ")',
            'NewCutoff = Date.AddDays(runDate, -newWindowDays)', PENDING,
            'Pending verification \u2013 scan has no Last Observed')
     ms = m_safe(r.get("_ManualStatus")).upper()
     close_req = ms.startswith("CLOSED")
+    # A27K: scanner-only status overrides Manual State status/closure, not its notes.
+    if r.get("_InspectorSuppressed") is True:
+        return "Suppressed", "Rejected: Suppressed in AWS Inspector" if close_req else ""
     just = m_safe(r.get("Justification")).upper() if is_comp else ""
     admin = m_safe(r.get("Admin Comments/Evidence"))
     cd_raw = r.get("_ClosureDate")
@@ -77,6 +82,11 @@ CASES = [
     ("open without date", {}, False, "Open", ""),
     # a27a (D6): RC1's "reopened beats new" case; a seed flag no longer changes the status.
     ("seed flag is ignored", {"_Reopened": True, "_FirstObserved": D(2026, 12, 20)}, True, "New", ""),
+    ("suppressed beats ordinary analyst status", {"_InspectorSuppressed": True, "_ManualStatus": "IN PROGRESS"}, False, "Suppressed", ""),
+    ("suppressed rejects valid closure", {"_InspectorSuppressed": True, "_ManualStatus": "CLOSED",
+                                         "Admin Comments/Evidence": "x", "_ClosureDate": D(2026, 12, 1),
+                                         "_LastObserved": D(2026, 11, 1)}, False, "Suppressed", "Rejected: Suppressed in AWS Inspector"),
+    ("pasted manual suppression not scanner authoritative", {"_ManualStatus": "SUPPRESSED"}, False, "Open", ""),
     ("operator in progress", {"_ManualStatus": "IN PROGRESS", "_FirstObserved": D(2026, 12, 20)}, False, "In Progress", ""),
     ("operator open beats reopened", {"_ManualStatus": "OPEN", "_Reopened": True}, True, "Open", ""),
     ("legacy Open (New) is computed", {"_ManualStatus": "OPEN (NEW)", "_FirstObserved": D(2026, 1, 1)}, False, "Open", ""),

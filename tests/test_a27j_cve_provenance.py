@@ -17,7 +17,7 @@ def test_context_only_never_suppresses_the_no_id_d3_rule(field, severity, route,
     assert norm["ExpectedRoute"] == route and norm["FindingType"] == ftype
     # No contextual identifier in the FindingKey identity slot (title could mention it).
     assert norm["FindingKey"].split("|")[2] == ""
-    assert 'noId = plugin0 = "" and cve = ""' in Q["qry_NormalizedSource"]
+    assert 'noId = not inspector and plugin0 = "" and cve = ""' in Q["qry_NormalizedSource"]
 
 
 def test_scanner_cve_wins_without_new_text_scan():

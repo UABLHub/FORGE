@@ -1,0 +1,2 @@
+Scanner,Scan Type,Plugin ID,Plugin Name,Severity,CVE,Synopsis,Plugin Output,Solution,Host,IP Address,First Observed,Status
+Tenable.sc,Vulnerability Scan,710001,Synthetic scanner finding 710001,High,CVE-2026-1000; CVE-2026-1001,Synthetic scanner finding 710001,Synthetic evidence 710001,Install the synthetic update,test-host,192.0.2.6,2026-10-01,Open

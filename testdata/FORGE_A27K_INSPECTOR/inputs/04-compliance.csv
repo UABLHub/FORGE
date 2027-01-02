@@ -1,0 +1,3 @@
+Scanner,Scan Type,Plugin ID,Rule ID,Rule Title,Severity,CAT Level,Compliance Result,Plugin Output,Host,IP Address,First Observed
+SCC / SCAP,Compliance Benchmark,720001,AC-1,Test rule 1,High,II,FAILED,Failed,test-host,192.0.2.15,2026-10-01
+SCC / SCAP,Compliance Benchmark,720002,AC-2,Test rule 2,Info,II,PASSED,Passed,test-host,192.0.2.15,2026-10-01
