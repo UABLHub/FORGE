@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 import pytest
+from test_a27k1_early_exit import recover_previous
 
 ROOT=Path(__file__).resolve().parents[1]
 PATCH=ROOT/"tools/patches/a27j_prodfix.py"
@@ -15,6 +16,7 @@ def recover():
     recovered={}
     for name,(before,after,anchors) in P.PATCHES.items():
         final=(ROOT/name).read_text(encoding="utf-8")
+        final = recover_previous(name, final)
         # Reverse the A27K patch before proving exact historical A27J replay.
         later_path = ROOT / "tools/patches/a27k_inspector.py"
         later_spec = importlib.util.spec_from_file_location("a27k_later", later_path)
