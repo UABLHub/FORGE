@@ -19,6 +19,7 @@
       "input_manifest_fingerprint": "2baf016ef5c4080d62428c8e294a0f7f3feb76e2273eb9f7c7f9bb7c7ad2637c",
       "files": 8,
       "min_rows": {"qry_RawSource": 1, "qry_VulnerabilityPOAM": 1}
-    }
+    },
+    {"name": "FORGE_A27K_INSPECTOR (testdata/FORGE_A27K_INSPECTOR/inputs)", "input_manifest_fingerprint": "be11f00c7fd2faa032a6240d4c59cce00d878fa581aa1267a966d729d6f4fe42", "files": 5, "min_rows": {"qry_RawSource": 1, "qry_VulnerabilityPOAM": 1, "qry_CompliancePOAM": 1, "qry_ApplicationPOAM": 1, "qry_ComplianceBaseline": 1, "qry_NeedsClassification": 1}}
   ]
 }

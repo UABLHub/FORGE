@@ -1,0 +1,8 @@
+Scanner,Scan Type,Plugin ID,Plugin Name,Severity,CVE,Synopsis,Plugin Output,Solution,Host,IP Address,First Observed,Status,Description
+Tenable.sc,Vulnerability Scan,710001,Synthetic scanner finding 710001,High,CVE-2026-1000; CVE-2026-1001,Synthetic scanner finding 710001,Synthetic evidence 710001,Install the synthetic update,test-host,192.0.2.1,2026-10-01,Open,
+Tenable.sc,Vulnerability Scan,710001,Synthetic scanner finding 710001,High,CVE-2026-1000; CVE-2026-1001,Synthetic scanner finding 710001,Synthetic evidence 710001,Install the synthetic update,test-host,192.0.2.2,2026-10-01,Open,
+Tenable.sc,Vulnerability Scan,710002,Synthetic scanner finding 710002,High,CVE-2026-1002,Synthetic scanner finding 710002,Synthetic evidence 710002,Install the synthetic update,test-host,192.0.2.1,2026-10-01,Open,
+Tenable.sc,Vulnerability Scan,710003,Synthetic scanner finding 710003,High,,Synthetic scanner finding 710003,Synthetic evidence 710003,Install the synthetic update,test-host,192.0.2.3,2026-10-01,Open,Context only: CVE-2026-1003
+Tenable.sc,Vulnerability Scan,710004,Synthetic scanner finding 710004,High,CVE-2026-1004,Synthetic scanner finding 710004,Synthetic evidence 710004,Install the synthetic update,test-host,192.0.2.4,2026-10-01,Closed,
+Tenable.sc,Vulnerability Scan,710005,Synthetic scanner finding 710005,Info,CVE-2026-1005,Synthetic scanner finding 710005,Synthetic evidence 710005,Install the synthetic update,test-host,192.0.2.5,2026-10-01,Open,
+Tenable.sc,Vulnerability Scan,710006,Synthetic scanner finding 710006,High,CVE-2026-1006,Synthetic scanner finding 710006,Synthetic evidence 710006,Install the synthetic update,test-host,192.0.2.9,2026-10-01,Open,

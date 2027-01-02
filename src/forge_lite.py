@@ -475,7 +475,10 @@ A26A_HEADER_PROBE = (
     'FIRST SEEN', 'LAST OBSERVED', 'LAST SEEN', 'EXPLOIT AVAILABLE', 'REPOSITORY', 'SCANNER',
     'SCAN TYPE', 'POLICY NAME', 'RULE ID', 'RULE TITLE', 'STIG ID', 'CCI', 'CROSS REFERENCES',
     'COMPLIANCE RESULT', 'CHECK TEXT', 'FIX TEXT', 'CAT', 'CAT LEVEL', 'STIG SEVERITY', 'VULN ID',
-    'CONTROL REFERENCE', 'EVIDENCE', 'FINDING DETAILS', 'ACTUAL VALUE')
+    'CONTROL REFERENCE', 'EVIDENCE', 'FINDING DETAILS', 'ACTUAL VALUE',
+    'VULNERABILITY ID', 'VENDOR SEVERITY', 'RESOURCE TYPE', 'RESOURCE ID', 'RESOURCE PRIVATE IPV4',
+    'AFFECTED PACKAGES', 'PACKAGE NAMES', 'PACKAGE INSTALLED VERSION', 'FIXED IN VERSION',
+    'PACKAGE REMEDIATION', 'CONTAINER IMAGE TAGS', 'FIX AVAILABLE')
 A26A_LAST_OBSERVED_ALIASES = ('Last Observed', 'Last Seen', 'Last Discovered', 'Last Found')
 _A26A_STATE: Dict[str, Any] = {'manifest': [], 'write': {}}
 
@@ -945,6 +948,13 @@ def aggregate(rows: List[Dict[str, Any]], headers: List[str], prefix: str) -> Li
             row['Flags'] = _a26b_split_join(g.get('Flags') for g in grp)
         if 'Referenced CVEs' in headers:  # a27j: union across hosts sharing the finding/evidence key
             row['Referenced CVEs'], row['CVE Source'] = _a27j_cve_group(grp)
+        # a27k: preserve each distinct source and basename of the contributing rows.
+        # A file name may itself contain a semicolon: keep whole entries (fxTextJoin),
+        # not the split/join used for a field which is already a semicolon list.
+        for field in A27K_PROVENANCE_HEADERS:
+            if field in headers:
+                row[field] = join_capped(sorted({safe_text(g.get(field)) for g in grp if safe_text(g.get(field))},
+                                                key=_a27b_u16key))
         out.append(row)
     return out
 
@@ -3185,27 +3195,60 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
     rows = _normalize_rows_mature_base(raw_rows, manual, prev_history)
     out: List[Dict[str, Any]] = []
     for rr, row in zip(raw_rows, rows):
+        inspector = _a27k_is_inspector(rr)
+        inspector_type = _a27k_inspector_type(rr, inspector)
+        row['_A27KInspectorType'] = inspector_type
+        row['_A27KACAS'] = not inspector and _a27k_is_acas(rr, True)
         cve, referenced_cves, cve_source = _a27j_cve_from_row(rr)
         plugin = normalize_plugin_id(get_first(rr, 'Plugin ID', 'Plugin', 'Plugin_ID', 'PluginID', 'ACAS Plugin ID', 'Nessus Plugin ID', 'Tenable Plugin ID', 'QID', 'Scanner Finding ID'))  # a26b: M plugin0 (no Finding ID / Name fallback)
         control = _v25_extract_control(get_first(rr, 'Control Reference', 'Rule ID', 'STIG ID', 'CCI', 'CCI ID', 'Control ID', 'Control Number', 'Vuln ID', 'Requirement ID', 'Check ID', 'Rule_ID', 'Stigid', 'Vuln_ID'), get_first(rr, 'Cross References', 'CrossReferences', 'CCI Reference', 'References', 'Ref', 'Security Control'), get_first(rr, 'Plugin Output', 'Plugin Text', 'Evidence', 'Output', 'Finding Details', 'Actual Value'), get_first(rr, 'Synopsis', 'Plugin Name', 'Name', 'Description', 'Check Text'))
         remediation = safe_text(row.get('RemediationSteps')) or get_first(rr, 'Solution', 'Recommendation', 'Mitigation', 'Fix Text', 'STIG Fix Text', 'Remediation')
-        sev_raw = get_first(rr, 'Severity', 'Risk', 'Risk Factor')
-        sev = normalize_severity(sev_raw)
+        sev_raw = _a27k_first_canonical(rr, 'Severity', 'Vendor Severity') if inspector else get_first(rr, 'Severity', 'Risk', 'Risk Factor')
+        sev = _a27k_inspector_severity(sev_raw) if inspector else normalize_severity(sev_raw)
         row['Severity'] = sev
-        cls = _a26b_unclassified_reroute(_v25_classify_raw(rr, sev, cve, control, plugin, remediation), sev, plugin, cve, rr)  # a27b: D3 table
+        if inspector:
+            if inspector_type == 'AWS_EC2_INSTANCE':
+                family = 'Vulnerability'
+                reason = _A27K_EC2_REASON
+            elif inspector_type in ('AWS_ECR_CONTAINER_IMAGE', 'AWS_LAMBDA_FUNCTION'):
+                family = 'Application'
+                reason = _A27K_APP_REASON
+            else:
+                family = 'Unknown'
+                reason = _A27K_UNKNOWN_REASON
+            route = {'Vulnerability': 'Vulnerability POAM', 'Application': 'Application POAM', 'Unknown': 'Needs Classification'}[family]
+            route_status = 'Routed' if family != 'Unknown' else 'Needs Classification'
+            if family == 'Vulnerability' and sev == 'Info':
+                route, route_status, reason = 'Source Pivot Only', 'Informational Only', A27J_INFO_VULN_REASON
+            cls = {'SourceProvenance': 'AWS Inspector', 'SourceFamily': family, 'FindingType': family,
+                   'ExpectedRoute': route, 'RouteStatus': route_status, 'RouteReason': reason,
+                   'RouteConfidence': 'Low' if family == 'Unknown' else 'High'}
+            # Inspector descriptions cannot confer compliance control identity.
+            control = ''
+            row['First Observed'] = _a27k_first_canonical(rr, *_A27K_FIRST_ALIASES)
+            row['RemediationSteps'] = _a27k_inspector_remediation(rr)
+        else:
+            cls = _a26b_unclassified_reroute(_v25_classify_raw(rr, sev, cve, control, plugin, remediation), sev, plugin, cve, rr)  # a27b: D3 table
         row.update(cls)
         row['CVE'] = cve
         row['Referenced CVEs'] = referenced_cves
         row['CVE Source'] = cve_source
-        row['Plugin ID'] = plugin or (_v25_explicit_app_id(rr) if cls['SourceFamily'] == 'Application' else '') or cve
+        inspector_id = _a27k_first_canonical(rr, 'Vulnerability Id') if inspector else ''
+        row['Plugin ID'] = (plugin or cve or inspector_id) if inspector else (plugin or (_v25_explicit_app_id(rr) if cls['SourceFamily'] == 'Application' else '') or cve)
         row['Control Reference'] = control
-        row['Vulnerability Id'] = _v25_explicit_app_id(rr) if cls['SourceFamily'] == 'Application' else ''
+        row['Vulnerability Id'] = (inspector_id if inspector else _v25_explicit_app_id(rr)) if cls['SourceFamily'] == 'Application' else ''
         # a26b: the same aliases and title/synopsis rules as qry_NormalizedSource
-        output = get_first(rr, 'Plugin Output', 'Plugin Text', 'Evidence', 'Output', 'Finding Details', 'Actual Value', 'Details')
+        output = _a27k_inspector_evidence(rr) if inspector else get_first(rr, 'Plugin Output', 'Plugin Text', 'Evidence', 'Output', 'Finding Details', 'Actual Value', 'Details')
         row['Plugin Output'] = output
         row['Plugin Output / Evidence'] = output
         host = get_first(rr, 'Host', 'Hostname', 'DNS Name', 'Asset', 'NetBIOS Name')
         ip = get_first(rr, 'IP', 'IP Address', 'Host IP', 'IPv4')
+        if inspector:
+            host = _a27k_first_canonical(rr, 'Resource ID') or host
+            ip = _a27k_first_canonical(rr, 'Resource Private Ipv4') or ip
+            parsed_ips = _a27k_ipv4s(ip)
+            if parsed_ips:
+                ip = ', '.join(parsed_ips)
         row['Host'] = host
         row['IP'] = ip
         row['Host (IP)'] = f'{host} ({ip})' if host and ip else host or ip
@@ -3215,12 +3258,19 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
         syn0 = get_first(rr, 'Synopsis', 'Plugin Name', 'Description', 'Finding Details', 'Title', 'Name')
         desc0 = get_first(rr, 'Description', 'Finding Details')
         row['Synopsis'] = desc0 if _a26b_ascii_upper(syn0).startswith('CVE-') and desc0 else syn0
+        if inspector:
+            row['Synopsis'] = _a27k_first_canonical(rr, 'Title', 'Synopsis', 'Description') or inspector_id
+            title0 = row['Synopsis']
         row['Compliance Title'] = title0 or row['Synopsis']
-        row['ApplicationContext'] = 'TRUE' if _v25_application_context(rr) else ''
+        row['ApplicationContext'] = 'TRUE' if (cls['SourceFamily'] == 'Application' if inspector else _v25_application_context(rr)) else ''
         row['_ApplicationOverlay'] = False
         row['ApplicationOverlay'] = ''
         row['PPSMOverlay'] = 'TRUE' if get_first(rr, 'Port', 'Port Number', 'Port_Number') or get_first(rr, 'Protocol', 'Transport', 'Transport Protocol') or 'PPSM' in _a26b_ascii_upper(get_first(rr, 'SourceFile', 'Scan Type', 'Type')) else ''  # a26b: never SourcePath
-        db_context = bool(row.get('_DatabaseOverlay')) or is_database_scan(rr)
+        db_context = False if inspector else bool(row.get('_DatabaseOverlay')) or is_database_scan(rr)
+        if inspector:
+            row['Database Technology'] = ''
+            row['DatabaseOverlay'] = ''
+            row['_DatabaseOverlay'] = False
         row['TechnicalDomain'] = 'Database' if db_context else 'Application' if row['ApplicationContext'] else 'General'
         cat_val, cat_field, cat_value = extract_cat(rr)
         row['CAT'] = cat_val
@@ -3274,9 +3324,16 @@ def _normalize_rows_v25_engine(raw_rows: List[Dict[str, Any]], manual: Dict[str,
         row['FlagReason'] = '; '.join(flags)
         # a26b: operator-visible Flags (D3 unclassified, D4 severity fallback); same text and order as M
         a26b_flags: List[str] = []
-        if row.get('ExpectedRoute') == 'Vulnerability POAM' and not plugin and not cve:
+        if inspector:
+            if not cve:
+                a26b_flags.append(A27K_MISSING_CVE_FLAG)
+            if sev == 'Unknown':
+                a26b_flags.append(A27K_UNKNOWN_SEVERITY_FLAG)
+            if cls['SourceFamily'] == 'Unknown':
+                a26b_flags.append(A27K_UNKNOWN_RESOURCE_FLAG)
+        elif row.get('ExpectedRoute') == 'Vulnerability POAM' and not plugin and not cve:
             a26b_flags.append(A26B_UNCLASSIFIED_FLAG)
-        sev_note = _a26b_severity_note(sev_raw)
+        sev_note = '' if inspector else _a26b_severity_note(sev_raw)
         if sev_note:
             a26b_flags.append(sev_note)
         row['Flags'] = '; '.join(a26b_flags)
@@ -3503,10 +3560,10 @@ def _build_static_workbook_v25_engine(args) -> Tuple[Path, Dict[str, Any]]:
         pass
     metrics['baseline_book'] = str(local_args.baseline_book)
     return (xlsx, metrics)
-VERSION = 'V25.1 LITE A27J'
-BUILD_NAME = 'FORGE Lite V25.1 A27J - prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
+VERSION = 'V25.1 LITE A27K'
+BUILD_NAME = 'FORGE Lite V25.1 A27K - Inspector adapter, scanner Suppressed status, source provenance; prod folder parameter, High orange, vulnerability Info retained in source; RC2: summary distinct counts written with Formula2; D9 Power Query health gate, advisory lane parity, CSV record-aware ingest; stable 8-char IDs, fail-closed Manual State, live summary; POAMRowKey whitespace matches Python; A25 withdrawn (13x slower natively); amber CF rule passes Operator; PQ host and evidence lists sorted like Python; build diagnostics copied to output; PQ field lookups raise no errors; connection-only diagnostic queries; Track A on rc87: dates formatted; POAM ID order and table shape match Power Query; R1C1 fallback colour rule; --static-only for tests; Python reference copy for Dev parity; macro-free _PROD.xlsx with privacy levels on; Unknown CAT gets no due date; scanner Result diagnostics (routing unchanged); safe Manual State key upgrade; explicit top-level release gate and baseline commit guard; colors as conditional formatting; Info compliance = Passed; raw Cross Reference separated from CAT Source Value; SLA 21/21/45/180 and CAT 30/90/180; Clear uses ClearContents on query-bound tables; downstream queries reference qry_NormalizedSource (RC8 topology) instead of reading tblNormalizedSource from the sheet; Normalized Source buffered per evaluation; full-row scan capped'
 PROFILE_NAME = 'FORGE Lite'
-DISPLAY_VERSION = 'V25.1 A27J'
+DISPLAY_VERSION = 'V25.1 A27K'
 VISIBLE_SHEETS = ['Executive Summary', 'Vulnerability POAM', 'Compliance POAM', 'Application POAM', 'Compliance Baseline', 'Needs Classification']  # a26b (D3): Needs Classification is visible
 HIDDEN_SHEETS = ['Executive Summary Source', 'Route Reconciliation', 'Baseline Seed', 'Vulnerability Repository', 'Manual State', 'Lite Config', 'Raw Source', 'Normalized Source', 'Color Matrix', 'Dropdown Selections']
 SHEET_ORDER = VISIBLE_SHEETS + HIDDEN_SHEETS
@@ -3703,7 +3760,9 @@ _A26B_CANONICAL_HEADERS = (
     'Technology', 'Tenable Plugin ID', 'Title', 'Tool', 'Transport', 'Transport Protocol', 'Type',
     'Updates', 'Upgrade Version', 'Vendor Advisory', 'Vendor Solution', 'Vuln ID', 'VulnId', 'Vuln_ID',
     'Vulnerability Category', 'Vulnerability Id', 'Vulnerable Package', 'Workaround', 'XCCDF Result',
-    'Resource Type',
+    'Resource Type', 'Resource ID', 'Resource Private Ipv4', 'Vendor Severity',
+    'Affected Packages', 'Package Names', 'Package Installed Version', 'Fixed in Version',
+    'Package Remediation', 'Container Image Tags', 'First Observed At', 'Last Observed At',
 )
 
 
@@ -3826,6 +3885,169 @@ _A27J_INSPECTOR_RESOURCE_TYPES = ('AWS_ECR_CONTAINER_IMAGE', 'AWS_LAMBDA_FUNCTIO
 _A27J_INSPECTOR_HINT_FIELDS = (('SourceFile',), ('Scanner', 'Scanner Name', 'Tool', 'Product'), ('Scan Type', 'ScanType', 'Type', 'Report Type'))
 
 
+# A27K: a named-column Inspector adapter and conservative vendor-specific ACAS coverage.
+_A27K_ACAS_HINTS = ('ACAS', 'NESSUS', 'TENABLE', 'SECURITYCENTER')
+_A27K_OTHER_SCANNERS = ('QUALYS', 'NEXPOSE', 'INSIGHTVM', 'OPENVAS', 'GREENBONE', 'TRIVY', 'GRYPE', 'SNYK')
+_A27K_VENDOR_HINT_FIELDS = _A27J_INSPECTOR_HINT_FIELDS + (('Source Family', 'SourceFamily', 'Scan Family'),)
+_A27K_ACAS_EXPLICIT_IDENTITY_FIELDS = ('Scanner', 'Scanner Name', 'Tool')
+_A27K_ACAS_HINT_FIELDS = (('SourceFile',), ('Scan Type', 'ScanType', 'Report Type'), ('Source Family', 'SourceFamily', 'Scan Family'))
+_A27K_INSPECTOR_SCHEMA_FIELDS = ('Affected Packages', 'Package Names', 'Package Installed Version', 'Fixed in Version',
+                                'Package Remediation', 'Container Image Tags', 'Resource Private Ipv4')
+_A27K_INSPECTOR_EVIDENCE_FIELDS = (
+    ('Resource Type', ('Resource Type',)),
+    ('Affected Packages', ('Affected Packages', 'Affected Package')),
+    ('Package Names', ('Package Names', 'Package Name')),
+    ('Package Installed Version', ('Package Installed Version',)),
+    ('Fixed in Version', ('Fixed in Version', 'Fixed In', 'Fixed Version')),
+    ('Fix Available', ('Fix Available',)),
+    ('Container Image Tags', ('Container Image Tags',)),
+    ('Description', ('Description',)),
+    ('Plugin Output', ('Plugin Output', 'Plugin Text', 'Evidence', 'Output', 'Finding Details', 'Actual Value', 'Details')),
+)
+_A27K_FIRST_ALIASES = ('First Observed', 'First Observed At', 'First Seen', 'First Discovered', 'Published', 'Scan Date', 'Date')
+_A27K_LAST_ALIASES = ('Last Observed', 'Last Observed At', 'Last Seen', 'Last Found')
+_A27K_EC2_REASON = 'AWS Inspector EC2 instance finding'
+_A27K_APP_REASON = 'AWS Inspector application resource finding'
+_A27K_UNKNOWN_REASON = 'AWS Inspector resource type requires classification'
+A27K_COVERED_REASON = 'Covered by ACAS'
+A27K_COVERED_SUPPRESSED_REASON = 'Covered by ACAS; suppressed in AWS Inspector'
+A27K_MAX_COVERAGE_PAIRS = 10000  # oversized source rows never prove coverage
+A27K_UNKNOWN_SEVERITY_FLAG = 'AWS Inspector unknown severity requires review'
+A27K_UNKNOWN_RESOURCE_FLAG = 'AWS Inspector resource type requires classification'
+A27K_MISSING_CVE_FLAG = 'AWS Inspector finding missing scanner CVE'
+
+
+def _a27k_first_canonical(rr: Dict[str, Any], *names: str) -> str:
+    # Normalization passes already-canonicalized records. Access only named fields.
+    return next((v for n in names if (v := safe_text(rr.get(n)))), '')
+
+
+def _a27k_vendor_words(rr: Dict[str, Any]) -> str:
+    return _a26b_words(' '.join(_a27k_first_canonical(rr, *names) for names in _A27K_VENDOR_HINT_FIELDS))
+
+
+def _a27k_is_inspector(rr: Dict[str, Any]) -> bool:
+    v = lambda *ns: _a27k_first_canonical(rr, *ns)
+    rt = _a26b_ascii_upper(v('Resource Type'))
+    if rt in _A27J_INSPECTOR_RESOURCE_TYPES:
+        return True
+    # Distinctive Inspector export schema (works with Steven's ECR working subset).
+    if v('Resource ID') and (v('Vulnerability Id') or v('Vendor Severity')) and any(v(f) for f in _A27K_INSPECTOR_SCHEMA_FIELDS):
+        return True
+    context = _a27k_vendor_words(rr)
+    return (' AWS INSPECTOR ' in context or ' AMAZON INSPECTOR ' in context) and _a27b_has_content(rr)
+
+
+def _a27k_inspector_type(rr: Dict[str, Any], inspector: bool) -> str:
+    if not inspector:
+        return ''
+    v = lambda *ns: _a27k_first_canonical(rr, *ns)
+    rt = _a26b_ascii_upper(v('Resource Type'))
+    # An explicit unsupported type must not be overridden by incidental image data.
+    if rt:
+        return rt
+    resource_id = _a26b_ascii_upper(v('Resource ID'))
+    arn = resource_id.split(':')
+    service = arn[2] if len(arn) > 4 and arn[0] == 'ARN' and arn[1].startswith('AWS') else ''
+    if service == 'ECR' or (resource_id and v('Container Image Tags')):
+        return 'AWS_ECR_CONTAINER_IMAGE'
+    if service == 'LAMBDA':
+        return 'AWS_LAMBDA_FUNCTION'
+    return ''
+
+
+def _a27k_is_acas(rr: Dict[str, Any], already_not_inspector: bool = False) -> bool:
+    # Fail-closed vendor attribution: an explicit unknown scanner wins over an
+    # incidental filename or generic schema. Product is not scanner identity.
+    if not already_not_inspector and _a27k_is_inspector(rr):
+        return False
+    v = lambda *ns: _a27k_first_canonical(rr, *ns)
+    has_acas = lambda ctx: any(' ' + h + ' ' in ctx for h in _A27K_ACAS_HINTS)
+    identities = [v(f) for f in _A27K_ACAS_EXPLICIT_IDENTITY_FIELDS if v(f)]
+    if any(not has_acas(_a26b_words(identity)) for identity in identities):
+        return False
+    context = _a26b_words(' '.join(identities + [v(*fs) for fs in _A27K_ACAS_HINT_FIELDS]))
+    if any(' ' + h + ' ' in context for h in _A27K_OTHER_SCANNERS):
+        return False
+    if has_acas(context) or v('ACAS Plugin ID', 'Nessus Plugin ID', 'Tenable Plugin ID'):
+        return True
+    # Unlabeled native Tenable schema: Plugin Text, or all of Plugin Output,
+    # Risk Factor and an additional distinctly Tenable field.
+    return bool(v('Plugin ID', 'Plugin_ID', 'PluginID') and (
+        v('Plugin Text') or (v('Plugin Output') and v('Risk Factor') and
+                             v('Plugin Family', 'Cross References', 'Plugin Name'))))
+
+
+def _a27k_inspector_severity(raw: Any) -> str:
+    return {'CRITICAL': 'Critical', 'HIGH': 'High', 'MEDIUM': 'Medium', 'LOW': 'Low',
+            'INFORMATIONAL': 'Info', 'INFO': 'Info'}.get(_a26b_ascii_upper(safe_text(raw)), 'Unknown')
+
+
+def _a27k_inspector_evidence(rr: Dict[str, Any]) -> str:
+    # Package and version first; resource ID stays in Host, so equivalent package findings can group.
+    fields = ((label, _a27k_first_canonical(rr, *names)) for label, names in _A27K_INSPECTOR_EVIDENCE_FIELDS)
+    return '\n'.join(f'{label}: {value}' for label, value in fields if value)
+
+
+def _a27k_inspector_remediation(rr: Dict[str, Any]) -> str:
+    v = lambda *ns: _a27k_first_canonical(rr, *ns)
+    return (v('RemediationSteps', 'Remediation Steps', 'Remediation', 'Package Remediation', 'Solution', 'Recommendation')
+            or ('Upgrade/update to the fixed version: ' + v('Fixed in Version', 'Fixed In', 'Fixed Version')
+                if v('Fixed in Version', 'Fixed In', 'Fixed Version') else ''))
+
+
+def _a27k_ipv4s(value: Any) -> List[str]:
+    # Both lanes accept comma, semicolon, whitespace, or a JSON string array.
+    # Any missing/malformed token invalidates the cell (never vacuously proves coverage).
+    text = safe_text(value)
+    if not text:
+        return []
+    if text.startswith('['):
+        try:
+            tokens = json.loads(text)
+        except (ValueError, TypeError):
+            return []
+        if not isinstance(tokens, list) or not all(isinstance(t, str) for t in tokens):
+            return []
+        tokens = [safe_text(t) for t in tokens]
+    else:
+        tokens = [t for t in re.split(r'[,;\s]+', text) if t]
+    def valid(token):
+        bits = token.split('.')
+        return len(bits) == 4 and all(1 <= len(x) <= 3 and all(c in _A26B_DIGITS for c in x)
+                                       and (len(x) == 1 or x[0] != '0') and int(x) <= 255 for x in bits)
+    return sorted(set(tokens)) if tokens and all(valid(t) for t in tokens) else []
+
+
+def _a27k_pairs(row: Dict[str, Any]) -> set[Tuple[str, str]]:
+    if row.get('CVE Source') != 'Scanner':
+        return set()
+    cves = _a26b_cve_list(row.get('CVE')).split('; ')
+    ips = _a27k_ipv4s(row.get('IP'))
+    if len(cves) * len(ips) > A27K_MAX_COVERAGE_PAIRS:
+        return set()
+    return {(cve, ip) for cve in cves if cve for ip in ips}
+
+
+def _a27k_apply_inspector_coverage(rows: List[Dict[str, Any]]) -> None:
+    # No source evidence in the index: only complete (scanner CVE, validated IPv4) pairs.
+    eligible = [r for r in rows if r.get('_A27KInspectorType') == 'AWS_EC2_INSTANCE'
+                and r.get('ExpectedRoute') == 'Vulnerability POAM'
+                and r.get('Status') != 'Closed']
+    if eligible:
+        acas_pairs = set()
+        for r in rows:
+            if r.get('_A27KACAS') and r.get('ExpectedRoute') == 'Vulnerability POAM' and r.get('Status') != 'Closed' and r.get('Severity') in ('Critical', 'High', 'Medium', 'Low'):
+                acas_pairs.update(_a27k_pairs(r))
+        for r in eligible:
+            pairs = _a27k_pairs(r)
+            if pairs and pairs <= acas_pairs:
+                reason = A27K_COVERED_SUPPRESSED_REASON if r.get('Status') == A27K_STATUS_SUPPRESSED else A27K_COVERED_REASON
+                r.update(ExpectedRoute='Source Pivot Only', RouteStatus='Covered by ACAS', RouteReason=reason)
+    for r in rows:
+        r.pop('_A27KInspectorType', None)
+
+
 def _a27j_cve_from_row(rr: Dict[str, Any]) -> Tuple[str, str, str]:
     """(scanner CVEs, contextual CVEs, source). Context is never used in a key or routing."""
     direct = _a26b_cve_list(get_first(rr, 'CVE', 'CVE ID', 'CVE_ID'))
@@ -3835,9 +4057,7 @@ def _a27j_cve_from_row(rr: Dict[str, Any]) -> Tuple[str, str, str]:
     # Short-circuit the rare path: ordinary ACAS without a Vulnerability Id does no Inspector work.
     vuln_id = get_first(rr, 'Vulnerability Id')
     if vuln_id:
-        rt = _a26b_ascii_upper(get_first(rr, 'Resource Type'))
-        ctx = '' if rt in _A27J_INSPECTOR_RESOURCE_TYPES else _a26b_words(' '.join(get_first(rr, *fields) for fields in _A27J_INSPECTOR_HINT_FIELDS))
-        if rt in _A27J_INSPECTOR_RESOURCE_TYPES or ' AWS INSPECTOR ' in ctx or ' AMAZON INSPECTOR ' in ctx:
+        if _a27k_is_inspector(rr):
             inspector_cve = _a26b_cve_list(vuln_id)
             if inspector_cve:
                 return inspector_cve, '', 'Scanner'
@@ -4258,7 +4478,7 @@ def normalize_rows(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, A
     inferred: List[str] = []
     for raw in raw_rows:
         rr = dict(raw)
-        rem = _lite_infer_remediation_from_raw(rr)
+        rem = _a27k_inspector_remediation(rr) if _a27k_is_inspector(rr) else _lite_infer_remediation_from_raw(rr)
         inferred.append(rem)
         if rem and (not get_first(rr, 'RemediationSteps', 'Remediation Steps')):
             rr['RemediationSteps'] = rem
@@ -5754,9 +5974,9 @@ def _clean_build_integrity_gate() -> Dict[str, Any]:
                                          "Info", "161691", "CVE-2022-30190")
     checks["a27j_info_vuln_source_only"] = (_info_py["ExpectedRoute"] == "Source Pivot Only"
                                          and _info_py["RouteStatus"] == "Informational Only"
-                                         and 'infoVuln = family="Vulnerability" and sev="Info"' in _a26b_norm
-                                         and 'expected0 = if infoVuln then "Source Pivot Only"' in _a26b_norm
-                                         and 'routeStatus = if infoVuln then "Informational Only"' in _a26b_norm)
+                                         and 'infoVuln = family="Vulnerability" and sev="Info" and inspectorScanStatus<>"SUPPRESSED"' in _a26b_norm
+                                         and 'else if infoVuln then "Source Pivot Only"' in _a26b_norm
+                                         and 'else if infoVuln then "Informational Only"' in _a26b_norm)
     checks["pq_input_decoded_once_per_file"] = all(t in raw_q for t in ("A26aDecode = (content as binary)", "Character.FromNumber(65533)", "Text.FromBinary(body, 1252)", "A26aProbe = {", "each importStatus")) and "Encoding=65001" not in raw_q
     checks["pq_list_cells_capped_at_excel_limit"] = all("fxJoinCapped(List.Sort(" in q.get(n, "") for n in ("fxHostIPJoin", "fxTextJoin")) and "fxCapText(output)" in q.get("qry_NormalizedSource", "")
     com_src = inspect.getsource(_excel_com_embed_inline)
@@ -5806,6 +6026,9 @@ A26C_STATUS_NEW = 'New'
 A26C_STATUS_OPEN = 'Open'
 A26C_STATUS_REOPENED = 'Reopened'
 A26C_STATUS_IN_PROGRESS = 'In Progress'
+A27K_STATUS_SUPPRESSED = 'Suppressed'
+A27K_SUPPRESSED_FLAG = 'Suppressed in AWS Inspector'
+A27K_INSPECTOR_CLOSED_REASON = 'Closed by AWS Inspector'
 A26C_STATUS_PENDING = 'Closed \u2013 pending verification'
 A26C_STATUS_NOT_CONFIRMED = 'Closure not confirmed'
 A26C_CHECK_PENDING = 'Pending verification'
@@ -5834,13 +6057,14 @@ for _hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS):
         _hdrs.insert(_hdrs.index('Status') + 1, 'ClosureCheck')
 if 'ClosureCheck' not in BASELINE_HEADERS:
     BASELINE_HEADERS.insert(BASELINE_HEADERS.index('Justification') + 1, 'ClosureCheck')
-STATUS_VALUES = [A26C_STATUS_NEW, A26C_STATUS_OPEN, A26C_STATUS_REOPENED, A26C_STATUS_IN_PROGRESS,
+STATUS_VALUES = [A26C_STATUS_NEW, A26C_STATUS_OPEN, A26C_STATUS_REOPENED, A26C_STATUS_IN_PROGRESS, A27K_STATUS_SUPPRESSED,
                  A26C_STATUS_PENDING, A26C_STATUS_NOT_CONFIRMED, 'Closed']
 COLOR.update({A26C_STATUS_NEW: ('C00000', 'FFFFFF'), A26C_STATUS_OPEN: ('C00000', 'FFFFFF'),
-              A26C_STATUS_REOPENED: ('7030A0', 'FFFFFF'), A26C_STATUS_PENDING: ('70AD47', '000000'),
+              A26C_STATUS_REOPENED: ('7030A0', 'FFFFFF'), A27K_STATUS_SUPPRESSED: ('536B7A', 'FFFFFF'), A26C_STATUS_PENDING: ('70AD47', '000000'),
               A26C_STATUS_NOT_CONFIRMED: ('800000', 'FFFFFF')})
 _DROPDOWN_LISTS['Status'] = ','.join(STATUS_VALUES)
 _PAINT_VALUE_COLORS.update({'NEW': (0xC00000, 0xFFFFFF), 'REOPENED': (0x7030A0, 0xFFFFFF),
+                            A27K_STATUS_SUPPRESSED.upper(): (0x536B7A, 0xFFFFFF),
                             A26C_STATUS_PENDING.upper(): (0x70AD47, 0x000000),
                             A26C_STATUS_NOT_CONFIRMED.upper(): (0x800000, 0xFFFFFF)})
 # Manual State is the operator's month-to-month memory (D0): it must be visible in prod.
@@ -6200,7 +6424,7 @@ _a26c_prev_normalize_rows = normalize_rows
 def normalize_rows(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, Any]], prev_history: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     rows = _a26c_prev_normalize_rows(raw_rows, manual, prev_history)
     for raw, row in zip(raw_rows, rows):
-        row['Last Observed'] = get_first(raw, *A26C_LAST_OBSERVED_ALIASES)
+        row['Last Observed'] = get_first(raw, *_A27K_LAST_ALIASES) if row.get('SourceProvenance') == 'AWS Inspector' else get_first(raw, *A26C_LAST_OBSERVED_ALIASES)
     return rows
 
 
@@ -6264,6 +6488,7 @@ def _a26c_write_manual_state_sheet(wb, rows: List[Dict[str, Any]]) -> None:
     ws.column_dimensions[get_column_letter(headers.index('MatchKey') + 1)].hidden = True
     ws.column_dimensions[get_column_letter(headers.index('MatchStatus') + 1)].width = 28
     status_col = get_column_letter(headers.index('Status') + 1)
+    # Scanner Suppressed is not a Manual State choice: copying/pasting it is non-authoritative.
     dv = DataValidation(type='list', formula1='"Open,In Progress,Closed"', allow_blank=True, showErrorMessage=True,
                         errorStyle='warning', errorTitle='FORGE Manual State Status',
                         error='Use Open, In Progress or Closed. Closed also needs ClosureDate and evidence.')
@@ -6870,6 +7095,9 @@ def a26c_lifecycle(row: Dict[str, Any], is_compliance: bool, run_date: dt.date, 
     """(Status, ClosureCheck) for one POAM row (a27a: no Reopened, D6; ASCII upper case). Mirrors fxPOAMLifecycle."""
     ms = _a26b_ascii_upper(safe_text(row.get('_ManualStatus')))
     close_req = ms.startswith('CLOSED')
+    # Scanner suppression takes precedence over analyst status, not analyst notes.
+    if row.get('_InspectorSuppressed') is True:
+        return A27K_STATUS_SUPPRESSED, (A26C_CHECK_REJECTED_PREFIX + A27K_SUPPRESSED_FLAG if close_req else '')
     just = _a26b_ascii_upper(safe_text(row.get('Justification'))) if is_compliance else ''
     reasons = _a27a_closure_reasons(is_compliance, just, safe_text(row.get('Admin Comments/Evidence')), row.get('_ClosureDate'), run_date)
     valid = close_req and not reasons
@@ -7195,6 +7423,8 @@ def _a27a_core(norm: List[Dict[str, Any]], baseline_seed: List[Dict[str, Any]], 
             grp = groups.get(r['POAMRowKey'], [])
             r['_FirstObserved'] = _a26c_group_date(grp, 'First Observed', min)
             r['_LastObserved'] = _a26c_group_date(grp, 'Last Observed', max)
+            if any(s.get('Status') == A27K_STATUS_SUPPRESSED and s.get('SourceProvenance') == 'AWS Inspector' for s in grp):
+                r['_InspectorSuppressed'] = True
         assign_stable_poam_ids(rows, prefix, use_control=is_comp)
         res = a27a_resolve_poam(rows, prep, prefix)
         _a27a_overlay_poam(rows, headers_of[sheet], manual, res)
@@ -8340,6 +8570,42 @@ def _a26c_route_reconciliation(norm: List[Dict[str, Any]], data: Dict[str, List[
     return recon
 
 
+def _a27k_apply_inspector_status(raw_rows: List[Dict[str, Any]], rows: List[Dict[str, Any]]) -> None:
+    """Own scanner Status, not a generic ACAS result or Manual State status, authorizes suppression.
+
+    Run after Inspector classification but before coverage and per-file route counts. Routing
+    and lifecycle status are separate: a suppressed Inspector row remains active for SLA.
+    """
+    for raw, row in zip(raw_rows, rows):
+        if row.get('SourceProvenance') != 'AWS Inspector':
+            continue
+        # The row's own scanner Status only; canonical resolution matches M's schema aliases.
+        rr = _a26b_canonical_row(raw)
+        scan = _a26b_ascii_upper(safe_text(rr.get('Status')))
+        row['Status'] = A27K_STATUS_SUPPRESSED if scan == 'SUPPRESSED' else 'Closed' if scan == 'CLOSED' else 'Open (New)'
+        row['SLAStatus'] = sla_status(row.get('DueDate'), row['Status'])
+        if scan == 'SUPPRESSED':
+            existing = safe_text(row.get('Flags'))
+            row['Flags'] = '; '.join(x for x in (existing, A27K_SUPPRESSED_FLAG) if x)
+            family = row.get('SourceFamily')
+            if family in ('Vulnerability', 'Application'):
+                # Includes severity Info, which would otherwise be source-only for vulnerabilities.
+                row['ExpectedRoute'] = 'Vulnerability POAM' if family == 'Vulnerability' else 'Application POAM'
+                row['RouteStatus'] = 'Routed'
+                row['RouteReason'] = A27K_SUPPRESSED_FLAG
+        elif scan == 'CLOSED':
+            # Source-only is a deliberate exclusion, not an ORPHAN in reconciliation.
+            row['ExpectedRoute'] = 'Source Pivot Only'
+            row['RouteStatus'] = 'Closed by scan'
+            row['RouteReason'] = A27K_INSPECTOR_CLOSED_REASON
+            # An unknown resource type's classification warning is moot for closed findings.
+            # Match M's RowFlag/FlagReason, which evaluate after the closed route is assigned.
+            reasons = [x for x in safe_text(row.get('FlagReason')).split('; ')
+                       if x and x != 'Actionable finding requires classification']
+            row['FlagReason'] = '; '.join(reasons)
+            row['RowFlag'] = 'WARNING' if reasons else 'OK'
+
+
 _a27b_prev_normalize_rows = normalize_rows
 
 
@@ -8347,6 +8613,9 @@ def normalize_rows(raw_rows: List[Dict[str, Any]], manual: Dict[str, Dict[str, A
     """a27b: rows carry their file's ImportStatus (Raw Source), and each file's routed-row count is kept for the
     ZERO_ROUTED import warning (GATE_RESULT)."""
     rows = _a27b_prev_normalize_rows(raw_rows, manual, prev_history)
+    _a27k_apply_inspector_status(raw_rows, rows)
+    _a27k_apply_inspector_coverage(rows)
+    _a27k_provenance_rows(rows)
     routed: Dict[Tuple[str, str], int] = defaultdict(int)
     for raw, row in zip(raw_rows, rows):
         row['ImportStatus'] = safe_text(raw.get('ImportStatus'))
@@ -8761,6 +9030,75 @@ for _a27j_headers, _a27j_after in (
     _a27j_headers[_a27j_headers.index(_a27j_after) + 1:_a27j_headers.index(_a27j_after) + 1] = ['Referenced CVEs', 'CVE Source']
 
 
+
+# a27k: append the two analyst-facing provenance fields, never shift pre-existing
+# POAM keys/Manual State columns. Needs Classification keeps its historical
+# SourceFile/SourcePath metadata; the new Source File is always a basename.
+A27K_PROVENANCE_HEADERS = ('Finding Source', 'Source File')
+_WIDE_COLS.update(A27K_PROVENANCE_HEADERS)
+for _a27k_hdrs in (VULN_HEADERS, COMP_HEADERS, APP_HEADERS, NEEDS_CLASS_HEADERS):
+    _a27k_hdrs.extend(A27K_PROVENANCE_HEADERS)
+
+
+def _a27k_finding_source(provenance: Any, acas: bool) -> str:
+    """Vendor when positively detected; otherwise use the existing generic provenance."""
+    p = safe_text(provenance)
+    if p == 'AWS Inspector':
+        return 'AWS Inspector'
+    if acas:
+        return 'ACAS / Tenable'
+    # A compliance export is not necessarily a Tenable export; similarly,
+    # Plugin ID can be present in other vulnerability scanner representations.
+    return p if p in ('Compliance', 'Application Security', 'Vulnerability Scanner') else 'Unknown'
+
+
+def _a27k_source_filename(value: Any) -> str:
+    """Only the final path component, even on a different OS from the scanner."""
+    return safe_text(value).replace('\\', '/').rsplit('/', 1)[-1]
+
+
+def _a27k_provenance_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Consume the already-detected transient ACAS marker; no second raw-row scan."""
+    for row in rows:
+        row['Finding Source'] = _a27k_finding_source(row.get('SourceProvenance'), bool(row.pop('_A27KACAS', False)))
+        row['Source File'] = _a27k_source_filename(row.get('SourceFile'))
+    return rows
+
+
+def _a27k_provenance_queries(q: Dict[str, str]) -> Dict[str, str]:
+    q['fxA27KFindingSource'] = """(provenance as any, acas as logical) as text =>
+let
+    p = fxSafeText(provenance)
+in
+    if p = "AWS Inspector" then p else if acas then "ACAS / Tenable"
+    else if List.Contains({"Compliance","Application Security","Vulnerability Scanner"},p) then p else "Unknown"
+"""
+    q['fxA27KSourceFilename'] = r"""(value as any) as text =>
+List.Last(Text.Split(Text.Replace(fxSafeText(value), "\", "/"), "/"))
+"""
+    # The Inspector adapter has already calculated `acas` from named raw fields.
+    # SourceFile is reserved/producer-owned metadata, not an export column.
+    q['qry_NormalizedSource'] = _a27b_sub(
+        q['qry_NormalizedSource'], 'SourceProvenance=provenance,',
+        'SourceProvenance=provenance, #"Finding Source"=fxA27KFindingSource(provenance,acas), #"Source File"=fxA27KSourceFilename(fxFirstField(r,{"SourceFile"})),',
+        'qry_NormalizedSource (A27K provenance)')
+    groups = ('{"Finding Source", each fxTextJoin(_,"Finding Source"), type text},'
+              '{"Source File", each fxTextJoin(_,"Source File"), type text},')
+    for name, headers in (('qry_VulnerabilityPOAM', VULN_HEADERS), ('qry_CompliancePOAM', COMP_HEADERS),
+                          ('qry_ApplicationPOAM', APP_HEADERS)):
+        t = _a27b_sub(q[name], '{"SourceRowCount", each Table.RowCount(_), Int64.Type},',
+                      groups + '{"SourceRowCount", each Table.RowCount(_), Int64.Type},', name)
+        if name == 'qry_CompliancePOAM':
+            t = _a27b_sub(t, 'Filtered = Table.SelectColumns(Filtered0,{"FindingKey","POAMRowKey","Plugin ID",',
+                          'Filtered = Table.SelectColumns(Filtered0,{"FindingKey","POAMRowKey","Finding Source","Source File","Plugin ID",', name)
+        q[name] = t
+        # Earlier POAM projections are generated from the live header lists;
+        # verify/reconstruct explicitly here to make this position invariant obvious.
+        _a26c_set_output(q, name, 'AddID', headers)
+    _a26c_set_output(q, 'qry_NeedsClassification', 'Filtered', NEEDS_CLASS_HEADERS)
+    return q
+
+
 def _a27j_cve_queries(q: Dict[str, str]) -> Dict[str, str]:
     n = q['qry_NormalizedSource']
     w = 'qry_NormalizedSource (A27J CVE provenance)'
@@ -8810,9 +9148,222 @@ def _a27j_cve_queries(q: Dict[str, str]) -> Dict[str, str]:
     return q
 
 
+def _a27k_status_queries(q: Dict[str, str]) -> Dict[str, str]:
+    """Apply trusted scanner Suppressed/CLOSED after Inspector routing anchors (before M evaluation)."""
+    n = q['qry_NormalizedSource']
+    w = 'qry_NormalizedSource (A27K Inspector status)'
+    n = _a27b_sub(n,
+        '            status = fxNormalizeStatus(fxFirstField(r,{"Status","Compliance Result","Result","State"})),',
+        '            inspectorScanStatus = if inspector then fxAsciiUpper(fxFirstField(r,{"Status"})) else "",\n'
+        '            status = if inspector then (if inspectorScanStatus="SUPPRESSED" then "Suppressed" else if inspectorScanStatus="CLOSED" then "Closed" else "Open (New)") else fxNormalizeStatus(fxFirstField(r,{"Status","Compliance Result","Result","State"})),', w)
+    n = _a27b_sub(n, '            infoVuln = family="Vulnerability" and sev="Info",',
+                  '            infoVuln = family="Vulnerability" and sev="Info" and inspectorScanStatus<>"SUPPRESSED",', w)
+    n = _a27b_sub(n, '            routeStatus = if infoVuln then "Informational Only"',
+                  '            routeStatus = if inspectorScanStatus="CLOSED" then "Closed by scan" else if infoVuln then "Informational Only"', w)
+    n = _a27b_sub(n, '            expected0 = if infoVuln then "Source Pivot Only"',
+                  '            expected0 = if inspectorScanStatus="CLOSED" then "Source Pivot Only" else if infoVuln then "Source Pivot Only"', w)
+    n = _a27b_sub(n, '            routeReason = if infoVuln then "' + A27J_INFO_VULN_REASON + '"',
+                  '            routeReason = if inspectorScanStatus="CLOSED" then "' + A27K_INSPECTOR_CLOSED_REASON + '"\n'
+                  '                          else if inspectorScanStatus="SUPPRESSED" and List.Contains({"Vulnerability","Application"},family) then "' + A27K_SUPPRESSED_FLAG + '"\n'
+                  '                          else if infoVuln then "' + A27J_INFO_VULN_REASON + '"', w)
+    n = _a27b_sub(n, 'else "", sevNote}, each _ <> ""), "; "),',
+                  'else "", sevNote, if inspectorScanStatus="SUPPRESSED" then "' + A27K_SUPPRESSED_FLAG + '" else ""}, each _ <> ""), "; "),', w)
+    q['qry_NormalizedSource'] = n
+    # Group the trusted scanner status from all members, not just the first. Inspector is
+    # the sole producer of the literal Suppressed (manual state does not carry Status).
+    grouped = '{"_FirstObserved", each fxGroupMinDate(_,"First Observed"), type any},'
+    for name in ('qry_VulnerabilityPOAM', 'qry_CompliancePOAM', 'qry_ApplicationPOAM'):
+        q[name] = _a27b_sub(q[name], grouped, grouped +
+            '{"_InspectorSuppressed", each List.Contains(fxSafeColumn(_,"Status"),"Suppressed"), type logical},', name)
+    life = 'fxPOAMLifecycle'
+    _a27a_sub(q, life, '{"_ManualStatus", "_ClosureDate", "_FirstObserved", "_LastObserved", "Justification", "Admin Comments/Evidence"}',
+              '{"_ManualStatus", "_ClosureDate", "_FirstObserved", "_LastObserved", "Justification", "Admin Comments/Evidence", "_InspectorSuppressed"}')
+    _a27a_sub(q, life, 'closeReq = Text.StartsWith(ms, "CLOSED"),',
+              'closeReq = Text.StartsWith(ms, "CLOSED"),\n            suppressed = r[_InspectorSuppressed] = true,')
+    _a27a_sub(q, life, 'valid = closeReq and List.IsEmpty(reasons),',
+              'valid = closeReq and not suppressed and List.IsEmpty(reasons),')
+    _a27a_sub(q, life, 'status = if valid then', 'status = if suppressed then "Suppressed" else if valid then')
+    _a27a_sub(q, life, 'check = if valid then',
+              'check = if suppressed then (if closeReq then "' + A26C_CHECK_REJECTED_PREFIX + A27K_SUPPRESSED_FLAG + '" else "") else if valid then')
+    return q
+
+
+def _a27k_inspector_queries(q: Dict[str, str]) -> Dict[str, str]:
+    """A27K: Inspector named aliases + active ACAS coverage on narrow, buffered pair keys.
+    NEEDS NATIVE A/B: anti-join cost within one normalized evaluation; inherited buffer unchanged.
+    """
+    n = q['qry_NormalizedSource']
+    w = 'qry_NormalizedSource (A27K Inspector adapter)'
+    m = _a26b_m_list
+    hint_expr = ','.join('fxFirstField(r,' + m(fields) + ')' for fields in _A27K_VENDOR_HINT_FIELDS)
+    q['fxA27KVendorWords'] = ('(r as record) as text =>\n" " & Text.Combine(List.Select(Text.SplitAny(fxAsciiUpper(Text.Combine({' +
+        hint_expr + '}, " ")), "' + _a26b_m_chars(_A26B_WORD_DELIMS) + '"), each _ <> ""), " ") & " "')
+    q['fxA27KIsInspector'] = (
+        '(r as record) as logical =>\nlet\n'
+        '    V = (names as list) as text => fxFirstField(r,names),\n'
+        '    rt = fxAsciiUpper(V({"Resource Type"})),\n'
+        '    schema = V({"Resource ID"}) <> "" and V({"Vulnerability Id","Vendor Severity"}) <> "" and V(' + m(_A27K_INSPECTOR_SCHEMA_FIELDS) + ') <> "",\n'
+        '    ctx = fxA27KVendorWords(r)\n'
+        'in List.Contains(' + m(_A27J_INSPECTOR_RESOURCE_TYPES) + ', rt) or schema or Text.Contains(ctx," AWS INSPECTOR ") or Text.Contains(ctx," AMAZON INSPECTOR ")')
+    q['fxA27KInspectorType'] = (
+        '(r as record, inspector as logical) as text =>\nlet\n'
+        '    rt = fxAsciiUpper(fxFirstField(r,{"Resource Type"})),\n'
+        '    rid = fxAsciiUpper(fxFirstField(r,{"Resource ID"})),\n'
+        '    arn = Text.Split(rid,":"),\n'
+        '    svc = if List.Count(arn) > 4 and arn{0} = "ARN" and Text.StartsWith(arn{1},"AWS") then arn{2} else ""\n'
+        'in if not inspector then "" else if rt <> "" then rt else if svc = "ECR" or (rid <> "" and fxFirstField(r,{"Container Image Tags"}) <> "") then "AWS_ECR_CONTAINER_IMAGE" else if svc = "LAMBDA" then "AWS_LAMBDA_FUNCTION" else ""')
+    acas_hint_expr = ','.join('fxFirstField(r,' + m(fields) + ')' for fields in _A27K_ACAS_HINT_FIELDS)
+    q['fxA27KIsACAS'] = (
+        '(r as record, optional alreadyNotInspector as nullable logical) as logical =>\nlet\n'
+        '    V = (names as list) as text => fxFirstField(r,names),\n'
+        '    Words = (t as text) as text => " " & Text.Combine(List.Select(Text.SplitAny(fxAsciiUpper(t), "' + _a26b_m_chars(_A26B_WORD_DELIMS) + '"),each _ <> ""), " ") & " ",\n'
+        '    HasACAS = (t as text) as logical => List.AnyTrue(List.Transform(' + m(_A27K_ACAS_HINTS) + ',each Text.Contains(t," " & _ & " "))),\n'
+        '    Identities = List.Select(List.Transform(' + m(_A27K_ACAS_EXPLICIT_IDENTITY_FIELDS) + ', (nm) => V({nm})), each _ <> ""),\n'
+        '    Conflict = List.AnyTrue(List.Transform(Identities,each not HasACAS(Words(_)))),\n'
+        '    ctx = Words(Text.Combine(Identities & {' + acas_hint_expr + '}, " ")),\n'
+        '    Other = List.AnyTrue(List.Transform(' + m(_A27K_OTHER_SCANNERS) + ', each Text.Contains(ctx," " & _ & " "))),\n'
+        '    ACAS = HasACAS(ctx),\n'
+        '    VendorId = V({"ACAS Plugin ID","Nessus Plugin ID","Tenable Plugin ID"}) <> "",\n'
+        '    Schema = V({"Plugin ID","Plugin_ID","PluginID"}) <> "" and (V({"Plugin Text"}) <> "" or (V({"Plugin Output"}) <> "" and V({"Risk Factor"}) <> "" and V({"Plugin Family","Cross References","Plugin Name"}) <> ""))\n'
+        'in if alreadyNotInspector <> true and fxA27KIsInspector(r) then false else if Conflict or Other then false else ACAS or VendorId or Schema')
+    q['fxA27KInspectorSeverity'] = (
+        '(value as any) as text =>\nlet s = fxAsciiUpper(fxSafeText(value))\n'
+        'in Record.FieldOrDefault([CRITICAL="Critical",HIGH="High",MEDIUM="Medium",LOW="Low",INFORMATIONAL="Info",INFO="Info"],s,"Unknown")')
+    evidence_defs = ','.join('{' + '"' + label + '",' + m(fields) + '}' for label, fields in _A27K_INSPECTOR_EVIDENCE_FIELDS)
+    q['fxA27KInspectorEvidence'] = (
+        '(r as record) as text =>\nlet\n'
+        '    parts = List.Transform({' + evidence_defs + '}, each {_{0}, fxFirstField(r,_{1})}),\n'
+        '    nonempty = List.Select(parts, each _{1} <> "")\n'
+        'in Text.Combine(List.Transform(nonempty, each _{0} & ": " & _{1}), "#(lf)")')
+    q['fxA27KInspectorRemediation'] = (
+        '(r as record) as text =>\nlet\n'
+        '    explicit = fxFirstField(r,{"RemediationSteps","Remediation Steps","Remediation","Package Remediation","Solution","Recommendation"}),\n'
+        '    fixed = fxFirstField(r,{"Fixed in Version","Fixed In","Fixed Version"})\n'
+        'in if explicit <> "" then explicit else if fixed <> "" then "Upgrade/update to the fixed version: " & fixed else ""')
+    q['fxA27KIPv4s'] = (
+        '(value as any) as list =>\nlet\n'
+        '    t = fxSafeText(value),\n'
+        '    json = Text.StartsWith(t,"["),\n'
+        '    parsed = if json then try Json.Document(t) otherwise null else null,\n'
+        '    tokens = if json then if Value.Is(parsed,type list) and List.AllTrue(List.Transform(parsed, each Value.Is(_,type text))) then List.Transform(parsed,each fxSafeText(_)) else {}\n'
+        '             else List.Select(Text.SplitAny(t,"' + _a26b_m_chars(_A26B_WS + ',;') + '"), each _ <> ""),\n'
+        '    IsByte = (x as text) as logical => Text.Length(x) >= 1 and Text.Length(x) <= 3 and Text.Select(x,{"0".."9"}) = x and (Text.Length(x) = 1 or not Text.StartsWith(x,"0")) and Number.FromText(x,"en-US") <= 255,\n'
+        '    Valid = (x as text) as logical => let parts = Text.Split(x,".") in List.Count(parts) = 4 and List.AllTrue(List.Transform(parts, each IsByte(_)))\n'
+        'in if List.IsEmpty(tokens) or not List.AllTrue(List.Transform(tokens,each Valid(_))) then {} else List.Sort(List.Distinct(tokens),Comparer.Ordinal)')
+    q['fxA27KPairs'] = (
+        '(cve as any, ip as any) as list =>\nlet\n'
+        '    cves = List.Select(Text.Split(fxCVEList(cve),"; "), each _ <> ""),\n'
+        '    ips = fxA27KIPv4s(ip)\n'
+        f'in if List.Count(cves) * List.Count(ips) > {A27K_MAX_COVERAGE_PAIRS} then {{}} else List.Combine(List.Transform(cves,(c) => List.Transform(ips,(i) => c & "|" & i)))')
+    n = _a27b_sub(n, '            provenance = fxDetectProvenance(r),',
+        '            inspector = if blank then false else fxA27KIsInspector(r),\n'
+        '            inspectorResourceType = fxA27KInspectorType(r,inspector),\n'
+        '            acas = if inspector then false else fxA27KIsACAS(r,true),\n'
+        '            provenance = if inspector then "AWS Inspector" else fxDetectProvenance(r),', w)
+    # Preserve scanner CVE precedence and broaden the existing source recognition, never search output.
+    cve_start = n.index('            inspectorType = List.Contains(')
+    cve_end = n.index('            cve = if cve0 <> "" then cve0 else inspectorCve,')
+    n = _a27b_sub(n, n[cve_start:cve_end],
+        '            inspectorCve = if inspectorId <> "" and inspector then fxCVEList(inspectorId) else "",\n', w)
+    n = _a27b_sub(n, '            control = fxParseControlReference(r, rawControl),',
+                  '            control = if inspector then "" else fxParseControlReference(r, rawControl),', w)
+    n = _a27b_sub(n, '            title0 = fxFirstField(r,{"Rule Title","STIG Rule Title","Control Title","Check Title","Requirement","Plugin Name","Synopsis","Name","Title"}),',
+        '            inspectorTitle = fxFirstField(r,{"Title","Synopsis","Description","Vulnerability Id"}),\n'
+        '            title0 = if inspector then inspectorTitle else fxFirstField(r,{"Rule Title","STIG Rule Title","Control Title","Check Title","Requirement","Plugin Name","Synopsis","Name","Title"}),', w)
+    n = _a27b_sub(n, '            synopsis = if Text.StartsWith(Text.Upper(synopsis0, "en-US"),"CVE-")',
+        '            synopsis = if inspector then inspectorTitle else if Text.StartsWith(Text.Upper(synopsis0, "en-US"),"CVE-")', w)
+    n = _a27b_sub(n, '            output = fxFirstField(r,{"Plugin Output","Plugin Text","Evidence","Output","Finding Details","Actual Value","Details"}),',
+        '            output = if inspector then fxA27KInspectorEvidence(r) else fxFirstField(r,{"Plugin Output","Plugin Text","Evidence","Output","Finding Details","Actual Value","Details"}),', w)
+    n = _a27b_sub(n, '            remed = fxInferRemediation(r),',
+        '            remed = if inspector then fxA27KInspectorRemediation(r) else fxInferRemediation(r),', w)
+    n = _a27b_sub(n,
+        '            host = fxFirstField(r,{"Host","Hostname","DNS Name","Asset","NetBIOS Name"}),\n'
+        '            ip = fxFirstField(r,{"IP","IP Address","Host IP","IPv4"}),',
+        '            host = if inspector then fxFirstField(r,{"Resource ID","Host","Hostname","DNS Name","Asset","NetBIOS Name"}) else fxFirstField(r,{"Host","Hostname","DNS Name","Asset","NetBIOS Name"}),\n'
+        '            ip0 = if inspector then fxFirstField(r,{"Resource Private Ipv4","IP","IP Address","Host IP","IPv4"}) else fxFirstField(r,{"IP","IP Address","Host IP","IPv4"}),\n'
+        '            ips = if inspector then fxA27KIPv4s(ip0) else {},\n'
+        '            ip = if List.IsEmpty(ips) then ip0 else Text.Combine(ips,", "),', w)
+    n = _a27b_sub(n, '            sev0 = fxFirstField(r,{"Severity","Risk","Risk Factor"}),',
+        '            sev0 = if inspector then fxFirstField(r,{"Severity","Vendor Severity"}) else fxFirstField(r,{"Severity","Risk","Risk Factor"}),', w)
+    n = _a27b_sub(n, '            sev = fxNormalizeSeverity(sev0),\n            sevNote = fxSeverityNote(sev0),',
+        '            sev = if inspector then fxA27KInspectorSeverity(sev0) else fxNormalizeSeverity(sev0),\n            sevNote = if inspector then "" else fxSeverityNote(sev0),', w)
+    n = _a27b_sub(n, '            family0 = if pkgSchema and fixSchema and not compSignal then "Application"',
+        '            family0 = if inspectorResourceType = "AWS_EC2_INSTANCE" then "Vulnerability" else if List.Contains({"AWS_ECR_CONTAINER_IMAGE","AWS_LAMBDA_FUNCTION"}, inspectorResourceType) then "Application" else if inspector then "Unknown"\n'
+        '                     else if pkgSchema and fixSchema and not compSignal then "Application"', w)
+    n = _a27b_sub(n, '            noId = plugin0 = "" and cve = ""',
+                  '            noId = not inspector and plugin0 = "" and cve = ""', w)
+    n = _a27b_sub(n, '            confidence = if unclassified or needsClass or blank then "Low"',
+                  '            confidence = if unclassified or needsClass or blank or (inspector and family = "Unknown") then "Low"', w)
+    n = _a27b_sub(n, '                          else if provenance="Compliance" then "Recognized compliance provenance/schema"',
+        '                          else if inspectorResourceType = "AWS_EC2_INSTANCE" then "' + _A27K_EC2_REASON + '"\n'
+        '                          else if List.Contains({"AWS_ECR_CONTAINER_IMAGE","AWS_LAMBDA_FUNCTION"}, inspectorResourceType) then "' + _A27K_APP_REASON + '"\n'
+        '                          else if inspector then "' + _A27K_UNKNOWN_REASON + '"\n'
+        '                          else if provenance="Compliance" then "Recognized compliance provenance/schema"', w)
+    n = _a27b_sub(n,
+        '            plugin = if plugin0<>"" then plugin0 else if family="Application" and appId<>"" then appId else if cve<>"" then cve else "",\n'
+        '            vulnId = if family="Application" then appId else "",',
+        '            plugin = if inspector then (if plugin0<>"" then plugin0 else if cve<>"" then cve else inspectorId) else if plugin0<>"" then plugin0 else if family="Application" and appId<>"" then appId else if cve<>"" then cve else "",\n'
+        '            vulnId = if family="Application" then (if inspector then inspectorId else appId) else "",', w)
+    n = _a27b_sub(n, '            firstObs = fxFirstField(r,{"First Observed","First Seen","First Discovered","Published","Scan Date","Date"}),',
+        '            firstObs = if inspector then fxFirstField(r,' + m(_A27K_FIRST_ALIASES) + ') else fxFirstField(r,{"First Observed","First Seen","First Discovered","Published","Scan Date","Date"}),', w)
+    n = _a27b_sub(n, 'else if family="Application" then if appId<>"" then appId else if cve<>"" then cve else plugin',
+        'else if family="Application" then if vulnId<>"" then vulnId else if cve<>"" then cve else plugin', w)
+    n = _a27b_sub(n, '            appContext = fxFirstField(r,', '            appContext = if inspector then family="Application" else fxFirstField(r,', w)
+    n = _a27b_sub(n, '            dbFlag = fxFirstField(r,', '            dbFlag = if inspector then false else fxFirstField(r,', w)
+    n = _a27b_sub(n, '            dbEngine = if Text.Contains(allText,', '            dbEngine = if inspector then "" else if Text.Contains(allText,', w)
+    n = _a27b_sub(n, '            flags = Text.Combine(List.Select({if expected="Vulnerability POAM" and plugin0="" and cve="" then "Unclassified #(2013) no Plugin ID" else "", sevNote}, each _ <> ""), "; "),',
+        '            flags = Text.Combine(List.Select({if inspector then (if cve="" then "' + A27K_MISSING_CVE_FLAG + '" else "") else if expected="Vulnerability POAM" and plugin0="" and cve="" then "Unclassified #(2013) no Plugin ID" else "",\n'
+        '                     if inspector and sev="Unknown" then "' + A27K_UNKNOWN_SEVERITY_FLAG + '" else "",\n'
+        '                     if inspector and family="Unknown" then "' + A27K_UNKNOWN_RESOURCE_FLAG + '" else "", sevNote}, each _ <> ""), "; "),', w)
+    n = _a27b_sub(n, '            rowFlag = if scannerValidation="CONFLICT"',
+        '            rowFlag = if inspector then (if sev="Unknown" or routeStatus="Needs Classification" then "WARNING" else "OK") else if scannerValidation="CONFLICT"', w)
+    n = _a27b_sub(n, '            flagReason = if scannerValidation="CONFLICT"',
+        '            flagReason = if inspector then Text.Combine(List.Select({if sev="Unknown" then "Unknown severity requires review" else "", if routeStatus="Needs Classification" then "Actionable finding requires classification" else ""}, each _<>""),"; ") else if scannerValidation="CONFLICT"', w)
+    n = _a27b_sub(n, '#"Last Observed"=fxFirstField(r,{"Last Observed","Last Seen","Last Found"})],',
+        '#"Last Observed"=if inspector then fxFirstField(r,' + m(_A27K_LAST_ALIASES) + ') else fxFirstField(r,{"Last Observed","Last Seen","Last Found"}), _A27KInspectorType=inspectorResourceType, _A27KACAS=acas],', w)
+    # Existing wide buffer retained, new buffers are row ID + a pair key only, never evidence.
+    n = _a27b_sub(n,'    Buffered = Table.Buffer(Normalized)\nin Buffered',
+        '    Buffered = Table.Buffer(Normalized),\n'
+        '    // A27K: NEEDS NATIVE A/B. Keep the existing per-evaluation buffer; join only narrow CVE/IP keys.\n'
+        '    // A27K1: scan just the candidate discriminator columns before indexing or expanding pairs.\n'
+        '    IsEligibleEC2 = each [_A27KInspectorType]="AWS_EC2_INSTANCE" and [ExpectedRoute]="Vulnerability POAM" and [Status]<>"Closed" and [#"CVE Source"]="Scanner",\n'
+        '    EC2 = Table.SelectRows(Table.SelectColumns(Buffered,{"_A27KInspectorType","ExpectedRoute","Status","CVE Source"},MissingField.UseNull),IsEligibleEC2),\n'
+        '    Result = if Table.IsEmpty(EC2) then Buffered else\n'
+        '        let\n'
+        '            Indexed = Table.AddIndexColumn(Buffered,"_A27KRow",0,1,Int64.Type),\n'
+        '            Slim = Table.SelectColumns(Indexed,{"_A27KRow","_A27KInspectorType","_A27KACAS","ExpectedRoute","Status","Severity","CVE","CVE Source","IP"},MissingField.UseNull),\n'
+        '            Candidates = Table.SelectRows(Slim,IsEligibleEC2),\n'
+        '            CandidateLists = Table.AddColumn(Table.SelectColumns(Candidates,{"_A27KRow","CVE","IP"}),"_Pair",each fxA27KPairs([CVE],[IP]),type list),\n'
+        '            PairRows = Table.Buffer(Table.SelectColumns(Table.ExpandListColumn(Table.SelectRows(CandidateLists,each not List.IsEmpty([_Pair])),"_Pair"),{"_A27KRow","_Pair"})),\n'
+        '            Covered0 = if Table.IsEmpty(PairRows) then #table({"_A27KRow"},{}) else\n'
+        '                let\n'
+        '                    Active = Table.SelectRows(Slim,each [_A27KACAS]=true and [ExpectedRoute]="Vulnerability POAM" and [Status]<>"Closed" and List.Contains({"Critical","High","Medium","Low"},[Severity]) and [#"CVE Source"]="Scanner"),\n'
+        '                    AcasLists = Table.AddColumn(Table.SelectColumns(Active,{"CVE","IP"}),"_Pair",each fxA27KPairs([CVE],[IP]),type list),\n'
+        '                    AcasPairs = Table.Buffer(Table.Distinct(Table.SelectColumns(Table.ExpandListColumn(Table.SelectRows(AcasLists,each not List.IsEmpty([_Pair])),"_Pair"),{"_Pair"}))),\n'
+        '                    Missing = Table.Distinct(Table.SelectColumns(Table.NestedJoin(PairRows,{"_Pair"},AcasPairs,{"_Pair"},"_Miss",JoinKind.LeftAnti),{"_A27KRow"})),\n'
+        '                    AllIds = Table.Distinct(Table.SelectColumns(PairRows,{"_A27KRow"}))\n'
+        '                in Table.SelectColumns(Table.NestedJoin(AllIds,{"_A27KRow"},Missing,{"_A27KRow"},"_Uncovered",JoinKind.LeftAnti),{"_A27KRow"}),\n'
+        '            Covered = Table.Buffer(Covered0),\n'
+        '            RoutedResult = if Table.IsEmpty(Covered) then Buffered else\n'
+        '                let\n'
+        '                    Joined = Table.NestedJoin(Indexed,{"_A27KRow"},Covered,{"_A27KRow"},"_Covered",JoinKind.LeftOuter),\n'
+        '                    Routed = Table.AddColumn(Joined,"_ExpectedRoute",each if Table.IsEmpty([_Covered]) then [ExpectedRoute] else "Source Pivot Only",type text),\n'
+        '                    Reason = Table.AddColumn(Routed,"_RouteReason",each if Table.IsEmpty([_Covered]) then [RouteReason] else if [Status]="Suppressed" then "Covered by ACAS; suppressed in AWS Inspector" else "Covered by ACAS",type text),\n'
+        '                    StatusRoute = Table.AddColumn(Reason,"_RouteStatus",each if Table.IsEmpty([_Covered]) then [RouteStatus] else "Covered by ACAS",type text),\n'
+        '                    Removed = Table.RemoveColumns(StatusRoute,{"_A27KRow","_Covered","ExpectedRoute","RouteReason","RouteStatus"})\n'
+        '                in Table.RenameColumns(Removed,{{"_ExpectedRoute","ExpectedRoute"},{"_RouteReason","RouteReason"},{"_RouteStatus","RouteStatus"}})\n'
+        '        in RoutedResult,\n'
+        '    Output = Table.RemoveColumns(Result,{"_A27KInspectorType","_A27KACAS"},MissingField.Ignore)\n'
+        'in Output', w)
+    q['qry_NormalizedSource'] = n
+    return q
+
+
 def build_pq_queries(input_dir: Path, baseline_book: Optional[Path]=None) -> Dict[str, str]:
     q = _a27j_info_vulnerability(_a27j_raw_parameter(_a27b_patch_queries(dict(_a27b_prev_build_pq_queries(input_dir, baseline_book))), input_dir))
-    q = _a27j_cve_queries(q)
+    q = _a27k_inspector_queries(_a27j_cve_queries(q))
+    q = _a27k_status_queries(q)
+    q = _a27k_provenance_queries(q)
     defects = [f'{name}: {err}' for name, body in q.items() for err in _m_balance_errors(body)]
     if defects:
         raise RuntimeError('a27b: PQ static syntax gate failed: ' + ' | '.join(defects[:20]))
@@ -9011,9 +9562,9 @@ def a27j_add_routing_residual(ws, b: _ESBuilder, ctx: _ESContext) -> None:
     # scanner-closed Vulnerability/Application rows as Info.
     norm = ctx.rows('tblRawSource')
     info = sum(r.get('ExpectedRoute') == 'Source Pivot Only' and r.get('Severity') == 'Info'
-               and r.get('RouteReason') != A27B_REASON_BLANK for r in norm)
+               and r.get('RouteReason') not in (A27B_REASON_BLANK, A27K_INSPECTOR_CLOSED_REASON) for r in norm)
     poam_routes = {s for s, _p, _c in A27A_KINDS}
-    closed = sum(r.get('ExpectedRoute') in poam_routes
+    closed = sum((r.get('ExpectedRoute') in poam_routes or r.get('RouteReason') == A27K_INSPECTOR_CLOSED_REASON)
                  and normalize_status(r.get('Status')) == 'Closed' for r in norm)
     ws.merge_cells('A69:G69')
     ws['A69'] = f'As of build: Info (source-only) {info} | Closed by scan {closed} | Other {residual - info - closed}'

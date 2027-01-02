@@ -37,7 +37,9 @@
         "ManualStateLink": null,
         "ManualStateNotes": null,
         "Referenced CVEs": null,
-        "CVE Source": null
+        "CVE Source": null,
+        "Finding Source": "ACAS / Tenable",
+        "Source File": "01-vulnerability-both-aliases.csv"
       },
       {
         "POAM ID": "VUL-100-03Q96K43",
@@ -66,7 +68,9 @@
         "ManualStateLink": null,
         "ManualStateNotes": null,
         "Referenced CVEs": null,
-        "CVE Source": null
+        "CVE Source": null,
+        "Finding Source": "ACAS / Tenable",
+        "Source File": "02-vulnerability-missing-output-header.csv"
       },
       {
         "POAM ID": "VUL-9-ZED4E4H4",
@@ -95,7 +99,9 @@
         "ManualStateLink": null,
         "ManualStateNotes": null,
         "Referenced CVEs": null,
-        "CVE Source": null
+        "CVE Source": null,
+        "Finding Source": "ACAS / Tenable",
+        "Source File": "01-vulnerability-both-aliases.csv"
       },
       {
         "POAM ID": "VUL-ALPHA-HD18Z7K6",
@@ -124,7 +130,9 @@
         "ManualStateLink": null,
         "ManualStateNotes": null,
         "Referenced CVEs": null,
-        "CVE Source": null
+        "CVE Source": null,
+        "Finding Source": "ACAS / Tenable",
+        "Source File": "01-vulnerability-both-aliases.csv"
       }
     ],
     "Compliance POAM": [
@@ -162,7 +170,9 @@
         "ManualStateLink": null,
         "ManualStateNotes": null,
         "Referenced CVEs": null,
-        "CVE Source": null
+        "CVE Source": null,
+        "Finding Source": "ACAS / Tenable",
+        "Source File": "03-compliance-both-aliases.csv"
       }
     ],
     "Compliance Baseline": [
